@@ -204,7 +204,10 @@ func (b *budget) take(now time.Time, perSecond int) bool {
 // canonical branch waits for, since every peer pays for a broad pull.
 func (n *Node) servable(txid base.TransactionID, p *pullState, fd *feeder, now time.Time) bool {
 	if fd == nil {
-		return p.lineage || n.canonicalWaits(txid)
+		// a broad pull only once every feeder and dagstore was asked: a round that skipped one
+		// down or paused (as when a feeder's answers were dropped by its full send queue) asks it
+		// again first
+		return !p.unavailable && (p.lineage || n.canonicalWaits(txid))
 	}
 	slot := txid.Slot()
 	return n.pullable(fd, now) && (fd.oldest == 0 || fd.oldest <= slot) && (fd.floor == 0 || fd.floor <= slot)

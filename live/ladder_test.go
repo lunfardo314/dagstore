@@ -83,6 +83,9 @@ func TestPullLadder(t *testing.T) {
 	if !n.servable(x, p, nil, now) {
 		t.Errorf("no broad pull for a transaction a canonical branch waits for")
 	}
+	if n.servable(x, &pullState{unavailable: true}, nil, now) {
+		t.Errorf("a broad pull in a round that skipped a feeder only down or paused")
+	}
 	y := txid("y", 9)
 	if !n.servable(y, &pullState{lineage: true}, nil, now) {
 		t.Errorf("no broad pull for a branch of the LRB's lineage")

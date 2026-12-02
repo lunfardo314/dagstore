@@ -15,9 +15,18 @@ import (
 // branchesPerStep bounds the walk's work per commit, so intake is never held up long.
 const branchesPerStep = 50
 
+// maxPendingPulls holds the walk while this many transactions are being pulled. During the first
+// sync the walk outruns the pulls by far (the feeders serve a few pulls a second), and every pull
+// pending is scanned by the pull loop ten times a second; walking further ahead only queues pulls
+// the feeders cannot serve yet, while sealing waits for the oldest anyway.
+const maxPendingPulls = 10_000
+
 // walkStep walks the next branches in slot order (SPEC.md section 6.3): first every non-canonical
 // branch of a slot already passed by the canonical walk, then the next canonical branch.
 func (n *Node) walkStep() error {
+	if len(n.pulls) >= maxPendingPulls {
+		return nil
+	}
 	for i := 0; i < branchesPerStep; i++ {
 		var bid int64
 		var slot uint32

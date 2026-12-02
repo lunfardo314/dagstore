@@ -33,7 +33,8 @@ type branchRow struct {
 	Gaps          int64  `json:"gaps,omitempty"`
 }
 
-const branchSelect = `SELECT b.tx, t.txid, b.slot, ch.chain_id, p.txid, b.total_coverage, b.total_supply, b.slot_inflation,
+// a branch only claimed by a branch list has no totals until its bytes arrive: read as 0
+const branchSelect = `SELECT b.tx, t.txid, b.slot, ch.chain_id, p.txid, coalesce(b.total_coverage, 0), coalesce(b.total_supply, 0), coalesce(b.slot_inflation, 0),
 		b.canonical_no, b.fork, b.sealed, b.gaps
 	FROM branch b
 	JOIN tx t ON t.id = b.tx

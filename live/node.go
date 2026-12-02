@@ -43,7 +43,8 @@ type Node struct {
 	// replicas are the dagstores this one feeds (peering.dagstores): they get every transaction stored
 	replicas       []peer.ID
 	feedsDAGStores bool
-	importing      bool // importing an archive segment, which gives the canonical lineage
+	importing      bool  // importing an archive segment, which gives the canonical lineage
+	lineageWait    int64 // the first numbering waits for this branch of the lineage, being pulled
 	feeders        []*feeder
 	feederByID     map[peer.ID]*feeder
 	// others are the dagstores among the peers that are not feeders, known by their heartbeat:

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -42,6 +43,12 @@ type (
 		feederOldest   uint32
 		feederFloor    uint32
 		entriesFetched int
+		// the answers to the current range: the slots they listed a branch in and how many feeders
+		// answered it. A feeder's txstore can have holes (a node down for days and restored from a
+		// snapshot still reports its oldest slot), so a range with a run of empty slots is asked
+		// of the next feeder too, and the lists merge.
+		seen     map[uint32]struct{}
+		answered int
 		// the trailing check: the branch list fetched again behind the canonical tip, so that a
 		// branch whose push a full send queue dropped, and which nothing references, still enters
 		// the branch table; checked is the slot it has reached
@@ -56,6 +63,9 @@ const (
 	branchListTimeout = 30 * time.Second // a request unanswered this long is sent again
 	branchListWait    = 15 * time.Second // how long the fetch waits for every feeder's first LRB answer
 	branchCheckPeriod = time.Minute      // the trailing check: at most one request this often
+	// emptyRunSlots consecutive slots with no branch in an answer send the range to the next
+	// feeder: the network leaves single slots without a branch, not runs this long
+	emptyRunSlots = 10
 )
 
 func (n *Node) pollLRB() {
@@ -273,16 +283,52 @@ func (n *Node) onBranchList(r peering.BranchListReply) error {
 		}
 	}
 	f.entriesFetched += len(r.Entries)
-	if r.Last && f.inFlight && r.FromSlot == f.next {
-		f.inFlight = false
-		f.next = r.ToSlot + 1
-		f.feeder = (f.feeder + 1) % len(n.feeders)
-		if f.checking {
-			return nil
-		}
-		return n.setMeta("branch_list_next", int64(f.next))
+	if r.FromSlot != f.next {
+		return nil // an answer to an earlier request, sent again after a timeout
 	}
-	return nil
+	if f.seen == nil {
+		f.seen = make(map[uint32]struct{})
+	}
+	for _, e := range r.Entries {
+		f.seen[e.Branch.Slot()] = struct{}{}
+	}
+	if !r.Last || !f.inFlight {
+		return nil
+	}
+	f.inFlight = false
+	f.answered++
+	f.feeder = (f.feeder + 1) % len(n.feeders)
+	if from, to, ok := emptyRun(f.seen, r.FromSlot, r.ToSlot); ok {
+		if f.answered < len(n.feeders) {
+			return nil // the same range again, from the next feeder
+		}
+		slog.Warn("branch list: no feeder lists a branch in these slots", "from_slot", from, "to_slot", to, "feeders", f.answered)
+	}
+	f.next, f.seen, f.answered = r.ToSlot+1, nil, 0
+	if f.checking {
+		return nil
+	}
+	return n.setMeta("branch_list_next", int64(f.next))
+}
+
+// emptyRun finds a run of at least emptyRunSlots slots in from..to with no branch listed.
+func emptyRun(seen map[uint32]struct{}, from, to uint32) (uint32, uint32, bool) {
+	start := from
+	for s := from; ; s++ {
+		if _, ok := seen[s]; ok {
+			start = s + 1
+		} else if s+1-start >= emptyRunSlots && (s == to || hasSlot(seen, s+1)) {
+			return start, s, true
+		}
+		if s == to {
+			return 0, 0, false
+		}
+	}
+}
+
+func hasSlot(seen map[uint32]struct{}, s uint32) bool {
+	_, ok := seen[s]
+	return ok
 }
 
 // claimBranch adds a listed branch to the branch table with the predecessor the feeder names.
@@ -352,11 +398,23 @@ func (n *Node) updateCanonical() error {
 	if n.lrb.Slot() < depth {
 		return nil
 	}
+	if n.lineageWait != 0 {
+		// the first numbering waits for a branch of the lineage being pulled: no walk until it
+		// arrives or is declared lost, since each walk goes back over the whole lineage
+		var state int
+		if err = n.queryRow(`SELECT state FROM tx WHERE id = ?`, n.lineageWait).Scan(&state); err != nil {
+			return err
+		}
+		if state == store.StateMissing {
+			return nil
+		}
+		n.lineageWait = 0
+	}
 	limitSlot := n.lrb.Slot() - depth
 	// walk back from the LRB to the tip, then on to the newest numbered branch or the lineage's end
 	var path []int64
 	var anchorNo int64
-	cur, broken, breakSlot := lrbID, false, uint32(0)
+	cur, broken, breakSlot, breakState := lrbID, false, uint32(0), 0
 	for {
 		var slot uint32
 		var pred, no sql.NullInt64
@@ -365,11 +423,10 @@ func (n *Node) updateCanonical() error {
 			// cur is a predecessor with no branch row: the lineage's end, or a branch not received
 			// yet, which is pulled
 			var txid []byte
-			var state int
-			if err = n.queryRow(`SELECT txid, state, slot FROM tx WHERE id = ?`, cur).Scan(&txid, &state, &breakSlot); err != nil {
+			if err = n.queryRow(`SELECT txid, state, slot FROM tx WHERE id = ?`, cur).Scan(&txid, &breakState, &breakSlot); err != nil {
 				return err
 			}
-			if state == store.StateMissing {
+			if breakState == store.StateMissing {
 				id, err := base.TransactionIDFromBytes(txid)
 				if err != nil {
 					return err
@@ -408,6 +465,14 @@ func (n *Node) updateCanonical() error {
 		n.refetchBranches(breakSlot)
 		return nil
 	}
+	if broken && breakState == store.StateMissing && n.branchFetch.feederOldest != 0 && breakSlot >= n.branchFetch.feederOldest {
+		// the first numbering meets a branch of the lineage not stored, in slots a feeder holds:
+		// the lineage goes on below it, so the starting branch is not chosen until it arrives or
+		// is declared lost (a hole in one feeder's txstore made the first live run start mid-history)
+		n.lineageWait = cur
+		slog.Info("starting branch not chosen yet: waiting for a branch of the lineage", "slot", breakSlot)
+		return nil
+	}
 	var demoted []int64
 	if maxNo.Valid && anchorNo != maxNo.Int64 {
 		if anchorNo == 0 {
@@ -434,8 +499,12 @@ func (n *Node) updateCanonical() error {
 			return err
 		}
 		slog.Info("starting branch", "slot", n.startSlot)
+		if broken && breakState == store.StateLost && n.libs != nil {
+			// a branch of the lineage no feeder has: the history below it cannot be followed
+			n.libs.Alarm(fmt.Sprintf("the canonical lineage is broken at slot %d, a branch lost on every feeder: the history starts above it", breakSlot))
+		}
 		// the walk back to the lineage's end asked for the predecessor of the starting branch:
-		// it is below the history held, pruned, not to be pulled
+		// older than any feeder's txstore, it is below the history held, pruned, not to be pulled
 		var pred []byte
 		err = n.queryRow(`SELECT p.txid FROM branch b JOIN tx p ON p.id = b.predecessor WHERE b.tx = ? AND p.state = ?`, start, store.StateMissing).Scan(&pred)
 		if err == nil {

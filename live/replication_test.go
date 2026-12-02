@@ -141,6 +141,15 @@ func TestReplication(t *testing.T) {
 				t.Logf("B %s state %d; A state %d, bytes %d, source %d", txid.StringShort(), bState, aState, aBytes, aSource)
 			}
 			rows.Close()
+			fb := b.n.feeders[0]
+			t.Logf("B: intake queue %d, pulls %d; feeder A alive %v, paused until %v, budget %+v, sent %d, timeouts %d, dagstore %v",
+				len(b.n.in), len(b.n.pulls), b.n.alive(fb.id), fb.pausedUntil, fb.budget, fb.pullsSent.Load(), fb.timeouts.Load(), fb.isDAGStore)
+			k := 0
+			for id, p := range b.n.pulls {
+				if k++; k <= 5 {
+					t.Logf("B pull %s: tried %d, in flight %v, sent %v, next %v, rounds %d, asked %v", id.StringShort(), p.tried, p.inFlight, p.sentAt.Format("15:04:05"), p.nextAt.Format("15:04:05"), p.rounds, p.asked)
+				}
+			}
 			t.Fatalf("B did not catch up with A: canonical tips equal %v, A sealed to its tip %v, B sealed to A's tip %v",
 				aTip == meta(b, "canonical_tip"), aSealed == aTip, meta(b, "sealed_tip") == aTip)
 		}

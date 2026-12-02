@@ -32,6 +32,7 @@ func main() {
 	flag.DurationVar(&cfg.StatsInterval, "stats_interval", cfg.StatsInterval, "period of the stats snapshot")
 	flag.DurationVar(&cfg.SlowRequest, "slow_request", cfg.SlowRequest, "requests taking longer are logged")
 	logLevel := flag.String("log_level", "info", "debug, info, warn or error; debug logs every request")
+	retryLost := flag.Bool("retry_lost", false, "live mode: at start, put every lost transaction back to pending, to be pulled again")
 	configPath := flag.String("config", "", "live mode: config file with the peering section (feeders); without it the database is served read-only")
 	version := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -85,6 +86,13 @@ func main() {
 			fatal("open database", err)
 		}
 		defer writeDB.Close()
+		if *retryLost {
+			k, err := live.RetryLost(writeDB)
+			if err != nil {
+				fatal("retry lost", err)
+			}
+			slog.Info("lost transactions put back to pending", "count", k)
+		}
 	}
 	db, err := store.OpenReadOnly(cfg.DBPath, *conns)
 	if err != nil {

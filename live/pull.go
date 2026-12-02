@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -72,6 +73,11 @@ func (n *Node) ladderStep(txid base.TransactionID, tried int) (*feeder, bool) {
 // feeder whose txstore does not reach the slot, a broad pull for a transaction no canonical branch
 // waits for. A pull whose step has no budget left this second waits for the next call.
 func (n *Node) pullDue() error {
+	// While the loop is behind on intake, pulls neither go out nor time out: a reply waiting in the
+	// intake queue is an answer, not a timeout, and more pulls would only lengthen the queue.
+	if len(n.in) > cap(n.in)/2 {
+		return nil
+	}
 	now := time.Now()
 	type cand struct {
 		txid base.TransactionID
@@ -376,4 +382,21 @@ func (n *Node) logReport() {
 	slog.Info("live", "feeders_alive", s.FeedersAlive, "lrb_slot", s.LRBSlot, "canonical_tip", tip, "sealed_tip", sealed,
 		"walker_slot", deref(s.WalkerSlot), "pushed", s.Pushed, "pulled", s.PulledIn, "dup", s.Duplicates, "linked", s.Linked,
 		"pending_pulls", s.PendingPulls, "lost", s.Lost, "now_slot", ledger.TimeNow().Slot)
+}
+
+// RetryLost puts every lost transaction back to pending, with no rounds counted, so that the pull
+// ladder asks for it again from the next start. For records declared lost wrongly, as when the loop
+// fell so far behind that answers to pulls arrived after their timeouts. A branch already sealed
+// with such a gap stays sealed; the transaction is linked when it arrives.
+func RetryLost(db *sql.DB) (int64, error) {
+	if _, err := db.Exec(`UPDATE missing SET rounds = 0, tried = NULL WHERE tx IN (SELECT tx FROM missing m CROSS JOIN tx t ON t.id = m.tx WHERE t.state = ?)`,
+		store.StateLost); err != nil {
+		return 0, err
+	}
+	res, err := db.Exec(`UPDATE tx SET state = ? WHERE id IN (SELECT m.tx FROM missing m CROSS JOIN tx t ON t.id = m.tx WHERE t.state = ?)`,
+		store.StateMissing, store.StateLost)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

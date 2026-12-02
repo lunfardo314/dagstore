@@ -93,6 +93,7 @@ CREATE TABLE tx (
 	received_at       INTEGER
 );
 CREATE INDEX tx_sequencer ON tx(sequencer, slot) WHERE sequencer IS NOT NULL;
+CREATE INDEX tx_intake ON tx(txid) WHERE state = 1;
 
 -- tx_bytes: dict is the zdict row the bytes are compressed with, NULL when stored raw
 CREATE TABLE tx_bytes (
@@ -168,6 +169,7 @@ CREATE TABLE branch (
 	walked         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX branch_unsealed ON branch(slot) WHERE sealed = 0;
+CREATE INDEX branch_walked_unsealed ON branch(slot) WHERE sealed = 0 AND walked = 1;
 CREATE INDEX branch_unwalked ON branch(slot) WHERE walked = 0;
 CREATE INDEX branch_slot ON branch(slot);
 CREATE UNIQUE INDEX branch_canonical ON branch(canonical_no) WHERE canonical_no IS NOT NULL;
@@ -209,6 +211,26 @@ CREATE TABLE meta (
 	value BLOB
 );
 `
+
+// laterIndexes were added after databases of this schema version existed. They change no data, so
+// EnsureIndexes creates them in such a database at open instead of the version being bumped. Each
+// keeps a query the live loop runs every step or every minute from scanning a table that grows with
+// the history: the sealing candidates (walked, unsealed branches) and the orphan purge (intake rows).
+var laterIndexes = []string{
+	`CREATE INDEX IF NOT EXISTS branch_walked_unsealed ON branch(slot) WHERE sealed = 0 AND walked = 1`,
+	`CREATE INDEX IF NOT EXISTS tx_intake ON tx(txid) WHERE state = 1`,
+}
+
+// EnsureIndexes creates the indexes a database of this schema version may lack. On a large database
+// the first run reads the tables once, a minute or so.
+func EnsureIndexes(db *sql.DB) error {
+	for _, q := range laterIndexes {
+		if _, err := db.Exec(q); err != nil {
+			return fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	return nil
+}
 
 // Create makes a new database at path; it refuses to touch an existing file. Incremental
 // auto-vacuum must be set before the first table exists and cannot be switched on later without

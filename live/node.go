@@ -111,6 +111,9 @@ func Open(path, libraryAPI string) (*sql.DB, *api.Libraries, error) {
 	if string(version) != store.SchemaVersion {
 		return nil, nil, fmt.Errorf("%s has schema version %s, this build writes %s", path, version, store.SchemaVersion)
 	}
+	if err = store.EnsureIndexes(db); err != nil {
+		return nil, nil, err
+	}
 	if created || !hasLibraries(db) {
 		if libraryAPI == "" {
 			return nil, nil, fmt.Errorf("a new database needs the ledger libraries: dagstore.library_api is not set")
@@ -440,7 +443,8 @@ func (n *Node) sendHeartbeat() {
 	if v, err := n.metaTxID("canonical_tip"); err == nil && v != nil {
 		hb.CanonicalTip = *v
 	}
-	_ = n.queryRow(`SELECT count(*) FROM tx WHERE state = ?`, store.StateLost).Scan(&hb.Lost)
+	// through the small missing table: a count over tx would scan the whole history every heartbeat
+	_ = n.queryRow(`SELECT count(*) FROM missing m CROSS JOIN tx t ON t.id = m.tx WHERE t.state = ?`, store.StateLost).Scan(&hb.Lost)
 	n.peers.SendDAGStoreHeartbeat(hb)
 }
 

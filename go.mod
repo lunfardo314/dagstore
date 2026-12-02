@@ -4,8 +4,9 @@ go 1.26.0
 
 require (
 	github.com/dgraph-io/badger/v4 v4.9.4
+	github.com/klauspost/compress v1.19.0
 	github.com/libp2p/go-libp2p v0.48.0
-	github.com/lunfardo314/proxima v1.8.0
+	github.com/lunfardo314/proxima v1.8.3-0.20261201173601-47ed28f0b2d6
 	github.com/lunfardo314/unitrie v0.0.0-20261118094029-1b2fa7867ece
 	github.com/prometheus/client_golang v1.23.2
 	github.com/spf13/viper v1.21.0
@@ -45,7 +46,6 @@ require (
 	github.com/ipld/go-ipld-prime v0.24.0 // indirect
 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
 	github.com/jbenet/go-temp-err-catcher v0.1.0 // indirect
-	github.com/klauspost/compress v1.19.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/koron/go-ssdp v0.9.1 // indirect
 	github.com/libp2p/go-buffer-pool v0.1.0 // indirect

@@ -237,6 +237,11 @@ func (n *Node) endOfRound(txid base.TransactionID, p *pullState) error {
 		tried = fmt.Sprintf("round %d: no peer could be asked", p.rounds)
 	}
 	p.asked = nil
+	// a pull asked for by the lineage (a branch the canonical tip waits for) has no record yet: every
+	// pending or lost transaction gets one, which the lost counts and RetryLost read
+	if _, err = n.exec(`INSERT OR IGNORE INTO missing(tx, first_needed) VALUES (?, ?)`, id, time.Now().Unix()); err != nil {
+		return err
+	}
 	if _, err = n.exec(`UPDATE missing SET rounds = ?, tried = ? WHERE tx = ?`, p.rounds, tried, id); err != nil {
 		return err
 	}
@@ -389,6 +394,12 @@ func (n *Node) logReport() {
 // fell so far behind that answers to pulls arrived after their timeouts. A branch already sealed
 // with such a gap stays sealed; the transaction is linked when it arrives.
 func RetryLost(db *sql.DB) (int64, error) {
+	// lost rows declared before every lost transaction got a missing record: one scan of tx, run
+	// only when asked
+	if _, err := db.Exec(`INSERT OR IGNORE INTO missing(tx, first_needed) SELECT id, ? FROM tx WHERE state = ?`,
+		time.Now().Unix(), store.StateLost); err != nil {
+		return 0, err
+	}
 	if _, err := db.Exec(`UPDATE missing SET rounds = 0, tried = NULL WHERE tx IN (SELECT tx FROM missing m CROSS JOIN tx t ON t.id = m.tx WHERE t.state = ?)`,
 		store.StateLost); err != nil {
 		return 0, err

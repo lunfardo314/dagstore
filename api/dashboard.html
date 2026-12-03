@@ -59,6 +59,9 @@
   .card tr:last-child th, .card tr:last-child td { border-bottom: none; }
   .card th { color: var(--ink-dim); font-weight: 500; padding-right: 14px; white-space: nowrap; width: 1%; }
   .card td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 10px 28px; }
+  .cols > div { min-width: 0; }
+  .card h3 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-dim); margin: 6px 0 4px; }
   .card .grid-table th, .card .grid-table td { padding: 6px 10px 6px 0; width: auto; }
   .card .grid-table thead th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
   td.n, th.n { text-align: right; }
@@ -123,8 +126,13 @@
     <section class="card"><h2>Gaps</h2><table id="gaps"></table></section>
     <section class="card"><h2>Branches and forks</h2><table id="branches"></table></section>
     <section class="card"><h2>Transactions</h2><table id="txs"></table></section>
-    <section class="card"><h2>Database</h2><table id="db"></table></section>
-    <section class="card wide"><h2><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, from the latest stats snapshot. Bytes per transaction divide by the transactions stored.">Size by table</span></h2><table id="tables"></table></section>
+    <details class="card wide" id="db-fold">
+      <summary><h2>Database</h2></summary>
+      <div class="cols">
+        <div><table id="db"></table></div>
+        <div><h3><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, from the latest stats snapshot. Bytes per transaction divide by the transactions stored.">Size by table</span></h3><table id="tables"></table></div>
+      </div>
+    </details>
     <details class="card wide" id="libs-fold">
       <summary><h2>Ledger upgrades</h2></summary>
       <table class="grid-table" id="libs"></table>

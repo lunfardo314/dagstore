@@ -37,6 +37,9 @@ const (
 // timedOut records a pull this feeder did not answer.
 func (f *feeder) timedOut(now time.Time) {
 	f.timeouts.Add(1)
+	if now.Before(f.pausedUntil) {
+		return // already passed over: pulls sent before the pause time out together
+	}
 	if f.silentPulls.Add(1) >= silentPullsMax {
 		f.silentPulls.Store(0)
 		f.pausedUntil = now.Add(silentPause)
@@ -44,8 +47,13 @@ func (f *feeder) timedOut(now time.Time) {
 	}
 }
 
-// lrbFresh is how old a feeder's LRB answer may be and still count: three polls.
-const lrbFresh = 3 * time.Minute
+// lrbPollPeriod is how often each feeder is asked for its LRB: the request and the answer are a
+// few bytes, answered from memory, so the tip and the dashboard stay within a slot or two of the
+// network. lrbFresh is how old an answer may be and still count: three polls.
+const (
+	lrbPollPeriod = 10 * time.Second
+	lrbFresh      = 3 * lrbPollPeriod
+)
 
 // pickLRB returns the LRB the feeders agree on (SPEC.md, tip and branch table): a candidate is
 // supported by every feeder whose own LRB has it on its lineage, so feeders a slot or two apart on

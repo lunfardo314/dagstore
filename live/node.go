@@ -306,7 +306,7 @@ func (n *Node) Run(ctx context.Context) error {
 
 	commit := time.NewTicker(commitPeriod)
 	defer commit.Stop()
-	lrbPoll := time.NewTicker(time.Minute)
+	lrbPoll := time.NewTicker(lrbPollPeriod)
 	defer lrbPoll.Stop()
 	heartbeat := time.NewTicker(n.params.HeartbeatPeriod)
 	defer heartbeat.Stop()

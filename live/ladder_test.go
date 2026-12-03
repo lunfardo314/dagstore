@@ -91,3 +91,26 @@ func TestPullLadder(t *testing.T) {
 		t.Errorf("no broad pull for a branch of the LRB's lineage")
 	}
 }
+
+// A feeder leaving pulls unanswered is paused once: further timeouts while it is paused, as of the
+// pulls sent before the pause, only count.
+func TestFeederPausedOnce(t *testing.T) {
+	f := &feeder{id: peer.ID("a"), name: "a"}
+	now := time.Now()
+	for i := 0; i < silentPullsMax; i++ {
+		f.timedOut(now)
+	}
+	until := f.pausedUntil
+	if !until.After(now) {
+		t.Fatalf("not paused after %d timeouts in a row", silentPullsMax)
+	}
+	for i := 0; i < 3*silentPullsMax; i++ {
+		f.timedOut(now.Add(time.Second))
+	}
+	if f.pausedUntil != until || f.silentPulls.Load() != 0 {
+		t.Errorf("paused again while paused: until moved by %v, silent count %d", f.pausedUntil.Sub(until), f.silentPulls.Load())
+	}
+	if f.timeouts.Load() != int64(4*silentPullsMax) {
+		t.Errorf("timeouts counted %d, want %d", f.timeouts.Load(), 4*silentPullsMax)
+	}
+}

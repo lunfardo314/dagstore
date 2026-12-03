@@ -76,6 +76,10 @@ type LiveStatus struct {
 	Renumbered      int64          `json:"renumbered"`      // real forks: the canonical lineage renumbered from a fork point
 	SealedBranches  int64          `json:"sealed_branches"` // branches sealed since start
 	Confirmed       int64          `json:"confirmed"`       // transactions confirmed by the canonical walk since start
+	// speeds in slots a minute, smoothed over a few minutes by the live loop: the dashboard's
+	// estimates until it has measured its own
+	SealedSlotsPerMin float64 `json:"sealed_slots_per_min,omitempty"`
+	TipSlotsPerMin    float64 `json:"tip_slots_per_min,omitempty"`
 }
 
 // FeederStatus is one feeder as the live process sees it.

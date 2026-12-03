@@ -173,9 +173,10 @@ let samples = [];
 try { samples = JSON.parse(localStorage.getItem(SAMPLES_KEY) || "[]"); } catch (e) { samples = []; }
 const COUNTERS = ["linked", "pulled", "sealedBr", "confirmed"];
 function addSample(s) {
-  // the live counters start from zero at each start of the process: older samples no longer compare
+  // the live counters start from zero at each start of the process: older counter values no longer compare
+  // (a restart), so their older values are dropped; the slot positions carry on
   const last = samples[samples.length - 1];
-  if (last && COUNTERS.some(k => s[k] != null && last[k] != null && s[k] < last[k])) samples = [];
+  if (last && COUNTERS.some(k => s[k] != null && last[k] != null && s[k] < last[k])) samples.forEach(x => COUNTERS.forEach(k => { x[k] = null; }));
   samples.push(s);
   samples = samples.filter(x => s.t - x.t <= WINDOW_MS);
   try { localStorage.setItem(SAMPLES_KEY, JSON.stringify(samples)); } catch (e) { /* no storage: speeds start over on reload */ }
@@ -223,7 +224,10 @@ function renderStatus(st) {
   const sealed = st.newest_sealed_canonical ? st.newest_sealed_canonical.slot : null, walker = st.history_walker_slot;
   addSample({t: Date.now(), fetch: bf && bf.started && !bf.done ? bf.next_slot : null, walker, sealed, tip,
     linked: lv ? lv.linked : null, pulled: lv ? lv.pulled_in : null, sealedBr: lv ? lv.sealed_branches : null, confirmed: lv ? lv.confirmed : null});
-  const vFetch = perMin("fetch"), vWalker = perMin("walker"), vSealed = perMin("sealed"), vTip = perMin("tip");
+  // until the page has measured its own, the speeds the live process smooths
+  const vFetch = perMin("fetch"), vWalker = perMin("walker");
+  const vSealed = perMin("sealed") ?? (lv && lv.sealed_slots_per_min ? lv.sealed_slots_per_min : null);
+  const vTip = perMin("tip") ?? (lv && lv.tip_slots_per_min ? lv.tip_slots_per_min : null);
   const vLinked = perMin("linked"), vPulled = perMin("pulled"), vSealedBr = perMin("sealedBr"), vConfirmed = perMin("confirmed");
   const perMinText = (v, unit) => v == null ? `${unit}: measuring…` : `${num(Math.round(v))} ${unit}/min`;
   const span = (a, b) => a != null && b != null && b > a;
@@ -276,7 +280,10 @@ function renderStatus(st) {
       point(st.newest_sealed_canonical, sealed != null && tip != null ? "reaches the canonical tip in " + eta(tip - sealed, vSealed, vTip) : "")],
     ["Canonical tip", "The newest branch numbered canonical: on the lineage of the feeders' latest reliable branch, at least the canonical depth behind it, so that it no longer changes.",
       point(st.canonical_tip, vTip == null ? "" : `advances ${vTip.toFixed(1)} slots/min with the network`)],
-    ["Feeders' LRB", "The latest reliable branch the feeders agree on: the ledger's present as the network sees it.", point(st.feeders_lrb)],
+    // the branch alone: its ID carries the slot, and its age is that of the feeders' last answer
+    // (asked every 10 s), not of the network
+    ["Feeders' LRB", "The latest reliable branch the feeders agree on, as of their last answer: the ledger's present as the network sees it.",
+      st.feeders_lrb ? txLink(st.feeders_lrb.txid, st.feeders_lrb.short) : dim("—")],
     ["Current slot", "The ledger's current slot by the clock; a slot is about ten seconds.", num(st.current_slot)],
   ]);
 

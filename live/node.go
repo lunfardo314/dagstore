@@ -42,6 +42,8 @@ type Node struct {
 	alive  func(peer.ID) bool // the peers' liveness, as peering sees it
 	// replicas are the dagstores this one feeds (peering.dagstores): they get every transaction stored
 	replicas       []peer.ID
+	replicaNames   []string // their names in peering.peers, for the log
+	rep            reporter
 	feedsDAGStores bool
 	importing      bool  // importing an archive segment, which gives the canonical lineage
 	lineageWait    int64 // the first numbering waits for this branch of the lineage, being pulled
@@ -260,13 +262,14 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 			return nil, fmt.Errorf("peering.dagstores: '%s': %w", name, err)
 		}
 		n.replicas = append(n.replicas, info.ID)
+		n.replicaNames = append(n.replicaNames, name)
 	}
 	for _, name := range cfg.Feeders {
 		info, err := peer.AddrInfoFromP2pAddr(cfg.PreConfiguredPeers[name].Multiaddr)
 		if err != nil {
 			return nil, fmt.Errorf("peering.feeders: '%s': %w", name, err)
 		}
-		fd := &feeder{id: info.ID}
+		fd := &feeder{id: info.ID, name: name}
 		n.feeders = append(n.feeders, fd)
 		n.feederByID[info.ID] = fd
 	}
@@ -310,7 +313,7 @@ func (n *Node) Run(ctx context.Context) error {
 	// pulls go out in batches within their budgets per second (pullDue)
 	pullTick := time.NewTicker(100 * time.Millisecond)
 	defer pullTick.Stop()
-	report := time.NewTicker(time.Minute)
+	report := time.NewTicker(reportPeriod)
 	defer report.Stop()
 	purge := time.NewTicker(time.Minute)
 	defer purge.Stop()
@@ -336,7 +339,7 @@ func (n *Node) Run(ctx context.Context) error {
 		case <-heartbeat.C:
 			n.sendHeartbeat()
 		case <-report.C:
-			n.logReport()
+			n.report()
 		case <-purge.C:
 			err = n.purgeOrphans()
 		case <-libTimer.C:

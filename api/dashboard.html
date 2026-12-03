@@ -163,7 +163,11 @@ const notRunning = dim("not running");
 const SAMPLES_KEY = "dagstore.dashboard.samples", WINDOW_MS = 30 * 60 * 1000, MIN_SPAN_MS = 2 * 60 * 1000;
 let samples = [];
 try { samples = JSON.parse(localStorage.getItem(SAMPLES_KEY) || "[]"); } catch (e) { samples = []; }
+const COUNTERS = ["linked", "pulled", "sealedBr", "confirmed"];
 function addSample(s) {
+  // the live counters start from zero at each start of the process: older samples no longer compare
+  const last = samples[samples.length - 1];
+  if (last && COUNTERS.some(k => s[k] != null && last[k] != null && s[k] < last[k])) samples = [];
   samples.push(s);
   samples = samples.filter(x => s.t - x.t <= WINDOW_MS);
   try { localStorage.setItem(SAMPLES_KEY, JSON.stringify(samples)); } catch (e) { /* no storage: speeds start over on reload */ }
@@ -209,8 +213,11 @@ function renderStatus(st) {
 
   const start = st.starting_branch ? st.starting_branch.slot : null, tip = st.canonical_tip ? st.canonical_tip.slot : null;
   const sealed = st.newest_sealed_canonical ? st.newest_sealed_canonical.slot : null, walker = st.history_walker_slot;
-  addSample({t: Date.now(), fetch: bf && bf.started && !bf.done ? bf.next_slot : null, walker, sealed, tip});
+  addSample({t: Date.now(), fetch: bf && bf.started && !bf.done ? bf.next_slot : null, walker, sealed, tip,
+    linked: lv ? lv.linked : null, pulled: lv ? lv.pulled_in : null, sealedBr: lv ? lv.sealed_branches : null, confirmed: lv ? lv.confirmed : null});
   const vFetch = perMin("fetch"), vWalker = perMin("walker"), vSealed = perMin("sealed"), vTip = perMin("tip");
+  const vLinked = perMin("linked"), vPulled = perMin("pulled"), vSealedBr = perMin("sealedBr"), vConfirmed = perMin("confirmed");
+  const perMinText = (v, unit) => v == null ? `${unit}: measuring…` : `${num(Math.round(v))} ${unit}/min`;
   const span = (a, b) => a != null && b != null && b > a;
 
   // overview tiles
@@ -224,6 +231,8 @@ function renderStatus(st) {
       sealed == null || tip == null ? "—" : esc(eta(tip - sealed, vSealed, vTip)), "at " + speedText(vSealed)],
     ["Gaps", "Transactions referenced but not stored: pending ones are being pulled, lost ones were not found on any source and stay recorded as gaps.",
       st.missing_pending == null ? "—" : num(st.missing_pending) + " / " + num(st.missing_lost), "pending / lost"],
+    ["Sealing speed", "Sealing over the last 30 minutes: branches sealed a minute, and transactions a minute that the canonical walk confirmed into the agreed history.",
+      vSealedBr == null ? "—" : num(Math.round(vSealedBr)) + " br/min", vConfirmed == null ? "measuring…" : num(Math.round(vConfirmed)) + " tx/min confirmed"],
     ["Feeders alive", "Nodes or dagstores that push every transaction they take in and answer this store's pulls.",
       lv ? `${lv.feeders_alive} of ${lv.feeders}` : "—", lv ? "" : "read-only: no live sync"],
   ];
@@ -241,12 +250,14 @@ function renderStatus(st) {
       walker == null ? (lv ? "waiting for the canonical lineage" : notRunning) :
       `slot ${num(walker)}` + (span(start, tip) ? bar((walker - start) / (tip - start)) : "") +
       line2((span(start, tip) ? `${pct(walker - start, tip - start)} of the canonical history; ` : "") +
-        `${speedText(vWalker)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - walker, vWalker, vTip)}`)],
+        `${speedText(vWalker)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - walker, vWalker, vTip)}`) +
+      line2(`${perMinText(vLinked, "transactions linked")} · ${perMinText(vPulled, "pulls answered")}`)],
     ["Sealing", "A branch is sealed once its predecessor is sealed and every transaction of its past cone is stored and signature-checked. The newest sealed canonical branch is how far the history is final.",
       sealed == null ? (lv ? "nothing sealed yet" : dim("—")) :
       `slot ${num(sealed)}` + (span(start, tip) ? bar((sealed - start) / (tip - start)) : "") +
       line2((span(start, tip) ? `${pct(sealed - start, tip - start)} of the canonical history; ` : "") +
-        `${speedText(vSealed)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - sealed, vSealed, vTip)}`)],
+        `${speedText(vSealed)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - sealed, vSealed, vTip)}`) +
+      line2(`${perMinText(vSealedBr, "branches")} · ${perMinText(vConfirmed, "transactions confirmed")}`)],
     ["Canonical history held", "The slot range from the starting branch to the canonical tip, numbered as the canonical lineage.",
       start == null || tip == null ? dim("—") : `slots ${num(start)} … ${num(tip)}` + line2(`${num(tip - start + 1)} slots`)],
   ]);

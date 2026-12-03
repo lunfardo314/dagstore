@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 // feeder is one feeder as the loop knows it. The counters are written by peering's goroutines too.
 type feeder struct {
 	id         peer.ID
+	name       string              // its name in peering.peers, for the log
 	lrb        *base.TransactionID // its latest LRB answer
 	lrbAt      time.Time
 	oldest     uint32 // oldest slot its txstore holds, and its purge floor
@@ -38,6 +40,7 @@ func (f *feeder) timedOut(now time.Time) {
 	if f.silentPulls.Add(1) >= silentPullsMax {
 		f.silentPulls.Store(0)
 		f.pausedUntil = now.Add(silentPause)
+		slog.Warn("feeder leaves pulls unanswered: passed over for a while", "name", f.name, "unanswered_in_a_row", silentPullsMax, "pause", silentPause)
 	}
 }
 

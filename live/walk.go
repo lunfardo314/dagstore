@@ -137,6 +137,7 @@ func (n *Node) walk(bid int64, canonical bool, from []int64) error {
 			if _, err := n.exec(`UPDATE tx SET confirming_branch = ? WHERE id = ?`, bid, id); err != nil {
 				return err
 			}
+			cntConfirmed.Add(1)
 			deps, err := n.deps(id)
 			if err != nil {
 				return err
@@ -297,6 +298,7 @@ func (n *Node) link(id, bid int64, canonical bool) (deps []int64, ok bool, err e
 	var confirming any
 	if canonical {
 		confirming = bid
+		cntConfirmed.Add(1)
 	}
 	_, err = n.exec(`UPDATE tx SET state = ?, baseline = ?, confirming_branch = ?, sig_checked = 1, parsed = 1 WHERE id = ?`,
 		store.StateLinked, baseline, confirming, id)
@@ -445,6 +447,7 @@ func (n *Node) sealStep() error {
 		if _, err = n.exec(`UPDATE branch SET sealed = 1, gaps = ? WHERE tx = ?`, gaps, c.tx); err != nil {
 			return err
 		}
+		cntSealedBranches.Add(1)
 		if c.canonical {
 			var txid []byte
 			if err = n.queryRow(`SELECT txid FROM tx WHERE id = ?`, c.tx).Scan(&txid); err != nil {

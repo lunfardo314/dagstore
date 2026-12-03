@@ -12,12 +12,15 @@ import (
 
 	"github.com/lunfardo314/dagstore/api"
 	"github.com/lunfardo314/dagstore/store"
-	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 	"github.com/lunfardo314/proxima/peering"
 )
 
 var cntLinked, cntSigFailed, cntPullsSent, cntBroadPulls, cntLost, cntPurged, cntTipHeld, cntRenumbered atomic.Int64
+
+// sealing counters, since start: branches sealed, and transactions given their confirming branch by
+// the canonical walk (part of the canonical history)
+var cntSealedBranches, cntConfirmed atomic.Int64
 
 // pullState is the pull ladder of one missing transaction (SPEC.md section 6.3): the feeders in
 // turn, then the other dagstores among the peers, each given PullTimeout, then, for a transaction a
@@ -320,6 +323,8 @@ func (n *Node) updateInfo() {
 		Unparsed:        cntUnparsed.Load(),
 		TipHeld:         cntTipHeld.Load(),
 		Renumbered:      cntRenumbered.Load(),
+		SealedBranches:  cntSealedBranches.Load(),
+		Confirmed:       cntConfirmed.Load(),
 		Intake:          len(n.in),
 	}
 	status := func(fd *feeder) api.FeederStatus {
@@ -362,34 +367,12 @@ func (n *Node) updateInfo() {
 	n.mu.Unlock()
 }
 
-func deref(p *uint32) any {
-	if p == nil {
-		return "-"
-	}
-	return *p
-}
-
 // Status is what the API shows of the live state.
 func (n *Node) Status() *api.LiveStatus {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	info := n.info
 	return &info
-}
-
-func (n *Node) logReport() {
-	s := n.Status()
-	var tip any = "-"
-	if v, _ := n.metaTxID("canonical_tip"); v != nil {
-		tip = v.Slot()
-	}
-	var sealed any = "-"
-	if v, _ := n.metaTxID("sealed_tip"); v != nil {
-		sealed = v.Slot()
-	}
-	slog.Info("live", "feeders_alive", s.FeedersAlive, "lrb_slot", s.LRBSlot, "canonical_tip", tip, "sealed_tip", sealed,
-		"walker_slot", deref(s.WalkerSlot), "pushed", s.Pushed, "pulled", s.PulledIn, "dup", s.Duplicates, "linked", s.Linked,
-		"pending_pulls", s.PendingPulls, "lost", s.Lost, "now_slot", ledger.TimeNow().Slot)
 }
 
 // RetryLost puts every lost transaction back to pending, with no rounds counted, so that the pull

@@ -71,8 +71,10 @@ type LiveStatus struct {
 	Purged          int64          `json:"purged_orphans"`
 	VersionMismatch int64          `json:"version_mismatch"`
 	Unparsed        int64          `json:"stored_unparsed"`
-	TipHeld         int64          `json:"tip_held"`   // LRB answers on which the feeders did not agree
-	Renumbered      int64          `json:"renumbered"` // real forks: the canonical lineage renumbered from a fork point
+	TipHeld         int64          `json:"tip_held"`        // LRB answers on which the feeders did not agree
+	Renumbered      int64          `json:"renumbered"`      // real forks: the canonical lineage renumbered from a fork point
+	SealedBranches  int64          `json:"sealed_branches"` // branches sealed since start
+	Confirmed       int64          `json:"confirmed"`       // transactions confirmed by the canonical walk since start
 }
 
 // FeederStatus is one feeder as the live process sees it.

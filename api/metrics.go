@@ -84,6 +84,8 @@ var liveCounters = []struct {
 	{desc("version_mismatch_total", "Transactions of a version the dagstore's libraries do not know"), func(l *LiveStatus) int64 { return l.VersionMismatch }},
 	{desc("stored_unparsed_total", "Transactions stored unparsed, waiting for a library"), func(l *LiveStatus) int64 { return l.Unparsed }},
 	{desc("tip_held_total", "LRB answers on which the feeders did not agree, the tip held"), func(l *LiveStatus) int64 { return l.TipHeld }},
+	{desc("sealed_branches_total", "Branches sealed"), func(l *LiveStatus) int64 { return l.SealedBranches }},
+	{desc("confirmed_total", "Transactions confirmed by a canonical branch"), func(l *LiveStatus) int64 { return l.Confirmed }},
 	{desc("renumbered_total", "Real forks: the canonical lineage renumbered from a fork point"), func(l *LiveStatus) int64 { return l.Renumbered }},
 }
 

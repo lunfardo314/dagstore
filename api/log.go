@@ -25,7 +25,8 @@ func (r *statusRecorder) Flush() {
 }
 
 // logRequests logs every request at debug level, and at warning level a server error or a request
-// slower than SlowRequest. Client errors are the client's and stay at debug. The export is a bulk
+// slower than SlowRequest. Client errors are the client's and stay at debug, and so does a 503 with
+// Retry-After, a planned "not ready yet" (the stats right after a start). The export is a bulk
 // stream, long by design, so it is never logged as slow.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		took := time.Since(t)
 		level, msg := slog.LevelDebug, "request"
 		switch {
+		case rec.code == http.StatusServiceUnavailable && rec.Header().Get("Retry-After") != "":
+			msg = "not ready yet"
 		case rec.code >= 500:
 			level, msg = slog.LevelWarn, "server error"
 		case took > s.cfg.SlowRequest && r.URL.Path != "/export":

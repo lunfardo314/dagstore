@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -276,7 +277,12 @@ type Stats struct {
 func (s *Server) serveStats(w http.ResponseWriter, _ *http.Request) error {
 	snap := s.stats.Load()
 	if snap == nil {
-		return &httpError{http.StatusServiceUnavailable, "the first stats snapshot is being computed"}
+		// expected for some seconds after every start, not a fault: answered as "come back
+		// shortly" (Retry-After), which the request log keeps at debug level
+		w.Header().Set("Retry-After", "10")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return json.NewEncoder(w).Encode(map[string]string{"error": "the first stats snapshot is being computed"})
 	}
 	return writeJSON(w, snap)
 }

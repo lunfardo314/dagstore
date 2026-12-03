@@ -1,104 +1,141 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DAGStore</title>
+<link rel="icon" href="%FAVICON%">
 <style>
-:root {
-  --bg: #f6f7f9; --panel: #ffffff; --text: #1d232b; --muted: #66707c; --line: #e2e6eb;
-  --accent: #2f6fd0; --ok: #1f8a4c; --warn: #b7791f; --bad: #c53030; --bar: #c9d8f2;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #11151a; --panel: #1a2027; --text: #e3e8ee; --muted: #8b96a3; --line: #2a323c;
-    --accent: #6ea2f0; --ok: #4cc283; --warn: #e0a84a; --bad: #f07272; --bar: #2c4468; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-header .mode { color: var(--muted); }
-header nav { margin-left: auto; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-header input { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); width: 260px; max-width: 100%; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-main { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; padding: 16px; max-width: 1500px; margin: 0 auto; }
-section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
-section.wide { grid-column: 1 / -1; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
-table { width: 100%; border-collapse: collapse; }
-td, th { padding: 3px 0; vertical-align: top; text-align: left; }
-th { color: var(--muted); font-weight: normal; padding-right: 12px; white-space: nowrap; }
-td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
-.muted { color: var(--muted); }
-.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); font-weight: 600; }
-.bar { position: relative; }
-.bar span.fill { position: absolute; inset: 2px auto 2px 0; background: var(--bar); border-radius: 2px; z-index: 0; }
-.bar span.txt { position: relative; z-index: 1; }
-.note { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
-footer { color: var(--muted); font-size: 12px; padding: 0 16px 16px; text-align: center; }
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #24262b; --ink-dim: #6b6f76; --ink-faint: #9aa0a6;
+    --line: #e2e2df; --accent: #3f6b8a; --good: #4a7c59; --warn: #a8742a; --bad: #a04a44;
+    --tip-bg: #24262b; --tip-ink: #f7f7f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15171a; --panel: #1d2024; --ink: #e4e6e9; --ink-dim: #a0a5ab; --ink-faint: #737980;
+      --line: #2e3237; --accent: #7fa8c6; --good: #7fb08c; --warn: #d4a159; --bad: #d47f78;
+      --tip-bg: #e4e6e9; --tip-ink: #15171a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  header { display: flex; align-items: center; gap: 14px 22px; flex-wrap: wrap; margin-bottom: 8px; }
+  /* the logo is inlined: these rules override its own size and color attributes */
+  header .logo { display: flex; flex: none; }
+  header .logo svg { display: block; width: 230px; height: auto; color: var(--ink); }
+  header .masthead { display: flex; flex-direction: column; gap: 3px; flex: 1 1 240px; min-width: 0; }
+  h1 { font-size: 30px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--ink-faint); font-size: 12px; }
+  header nav { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; margin-left: auto; }
+  header nav .links { display: flex; gap: 14px; font-size: 13px; }
+  header input { font: inherit; font-size: 13px; padding: 6px 9px; width: 290px; max-width: 100%;
+    border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); }
+  @media (max-width: 720px) { header nav { align-items: stretch; margin-left: 0; width: 100%; } header input { width: 100%; } }
+
+  .alarm { margin: 14px 0 0; padding: 10px 13px; border: 1px solid var(--bad); border-radius: 4px; color: var(--bad);
+    background: var(--panel); font-weight: 600; }
+
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .09em; color: var(--ink-dim);
+    margin: 0 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .section-title { margin-top: 28px; }
+
+  /* overview tiles */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 18px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 11px 13px; min-width: 0; }
+  .tile .k { font-size: 11px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: .05em; }
+  .tile .v { font-size: 22px; margin-top: 4px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .tile .n { font-size: 11px; color: var(--ink-faint); margin-top: 3px; }
+
+  /* cards */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 14px; margin-top: 22px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 13px 15px 10px; min-width: 0; }
+  .card.wide { grid-column: 1 / -1; }
+  .card table { width: 100%; border-collapse: collapse; }
+  .card th, .card td { padding: 6px 0; vertical-align: top; text-align: left; border-bottom: 1px solid var(--line); }
+  .card tr:last-child th, .card tr:last-child td { border-bottom: none; }
+  .card th { color: var(--ink-dim); font-weight: 500; padding-right: 14px; white-space: nowrap; width: 1%; }
+  .card td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .card .grid-table th, .card .grid-table td { padding: 6px 10px 6px 0; width: auto; }
+  .card .grid-table thead th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+  td.n, th.n { text-align: right; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .dim { color: var(--ink-faint); }
+  .ok { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); font-weight: 600; }
+  .note { color: var(--ink-faint); font-size: 11px; margin: 8px 0 2px; }
+  .line2 { display: block; color: var(--ink-faint); font-size: 12px; margin-top: 2px; }
+
+  /* progress bars */
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .tbar { position: relative; }
+  .tbar .fill { position: absolute; inset: 4px auto 4px 0; background: var(--line); border-radius: 2px; }
+  .tbar .txt { position: relative; }
+
+  /* foldable sections, folded by default */
+  details.card > summary { cursor: pointer; list-style: none; }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary h2 { display: inline-block; border-bottom: none; margin: 0; padding: 0; }
+  details.card > summary::before { content: '\25B8\00a0'; color: var(--ink-dim); }
+  details.card[open] > summary::before { content: '\25BE\00a0'; }
+  details.card[open] > summary { margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+
+  /* tooltips: every label explains itself on hover or focus */
+  .tip { border-bottom: 1px dotted var(--ink-faint); cursor: help; position: relative; outline: none; }
+  .tip:hover::after, .tip:focus::after {
+    content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 6px); z-index: 20;
+    width: max-content; max-width: min(330px, 80vw); white-space: normal;
+    background: var(--tip-bg); color: var(--tip-ink); padding: 8px 10px; border-radius: 4px;
+    font-size: 12px; font-weight: 400; line-height: 1.45; text-transform: none; letter-spacing: 0;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .18);
+  }
+  h2 .tip { border-bottom-color: transparent; }
+
+  footer { color: var(--ink-faint); font-size: 12px; margin-top: 26px; text-align: center; }
 </style>
 </head>
 <body>
-<header>
-  <h1>DAGStore <span class="mode" id="version"></span></h1>
-  <span class="mode" id="mode">loading…</span>
-  <nav>
-    <input id="q" placeholder="txid, slot-tick-hash or slot" aria-label="Find a transaction or slot">
-    <a href="/dag_explorer">DAG explorer</a>
-    <a href="/status">/status</a>
-    <a href="/stats">/stats</a>
-  </nav>
-</header>
-<div id="alarms" style="display:none; margin:12px 16px 0; padding:10px 14px; border:1px solid var(--bad); border-radius:8px; color:var(--bad); font-weight:600"></div>
-<main>
-  <section>
-    <h2>Sync progress</h2>
-    <table id="sync"></table>
-  </section>
-  <section>
-    <h2>Where the store stands</h2>
-    <table id="where"></table>
-  </section>
-  <section>
-    <h2>Branches and forks</h2>
-    <table id="branches"></table>
-  </section>
-  <section>
-    <h2>Transactions</h2>
-    <table id="txs"></table>
-  </section>
-  <section>
-    <h2>Gaps</h2>
-    <table id="gaps"></table>
-  </section>
-  <section>
-    <h2>Feeders and replicas</h2>
-    <table id="feeders"></table>
-  </section>
-  <section>
-    <h2>Intake and pulls</h2>
-    <table id="intake"></table>
-  </section>
-  <section>
-    <h2>Database</h2>
-    <table id="db"></table>
-  </section>
-  <section>
-    <h2>Size by table</h2>
-    <table id="tables"></table>
-  </section>
-  <section class="wide">
-    <h2>Libraries</h2>
-    <table id="libs"></table>
-  </section>
-  <section class="wide">
-    <h2>Main parameters</h2>
-    <table id="params"></table>
-  </section>
-</main>
-<footer id="footer"></footer>
+<div class="wrap">
+  <header>
+    <span class="logo"><!--LOGO--></span>
+    <div class="masthead">
+      <h1>DAGStore</h1>
+      <div class="sub">Long-term store of the Proxima tangle's history</div>
+      <div class="sub" id="mode">loading…</div>
+    </div>
+    <nav>
+      <input id="q" placeholder="txid, slot-tick-hash or slot number" aria-label="Find a transaction or slot">
+      <div class="links"><a href="/dag_explorer">DAG explorer</a><a href="/status">/status</a><a href="/stats">/stats</a><a href="/metrics">/metrics</a></div>
+    </nav>
+  </header>
+  <div id="alarms" class="alarm" style="display:none"></div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid">
+    <section class="card"><h2>Sync progress</h2><table id="sync"></table></section>
+    <section class="card"><h2>Where the store stands</h2><table id="where"></table></section>
+    <section class="card"><h2>Feeders and replicas</h2><table id="feeders"></table></section>
+    <section class="card"><h2>Intake and pulls</h2><table id="intake"></table></section>
+    <section class="card"><h2>Gaps</h2><table id="gaps"></table></section>
+    <section class="card"><h2>Branches and forks</h2><table id="branches"></table></section>
+    <section class="card"><h2>Transactions</h2><table id="txs"></table></section>
+    <section class="card"><h2>Database</h2><table id="db"></table></section>
+    <section class="card wide"><h2><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, from the latest stats snapshot. Bytes per transaction divide by the transactions stored.">Size by table</span></h2><table id="tables"></table></section>
+    <details class="card wide" id="libs-fold">
+      <summary><h2>Ledger upgrades</h2></summary>
+      <table class="grid-table" id="libs"></table>
+    </details>
+    <details class="card wide" id="params-fold">
+      <summary><h2>Main parameters and config</h2></summary>
+      <table id="params"></table>
+    </details>
+  </div>
+  <footer id="footer"></footer>
+</div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -111,154 +148,269 @@ const bytes = n => {
   return (i ? v.toFixed(v < 10 ? 2 : 1) : v) + " " + u[i];
 };
 const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "—";
+const dim = s => `<span class="dim">${s}</span>`;
+const line2 = s => `<span class="line2">${s}</span>`;
 const txLink = (txid, short) => `<a class="mono" href="/tx/${esc(txid)}">${esc(short || txid.slice(0, 16) + "…")}</a>`;
-const rows = (el, list) => { $(el).innerHTML = list.map(([k, v, cls]) =>
-  `<tr><th>${esc(k)}</th><td class="${cls || ""}">${v}</td></tr>`).join(""); };
-const notRunning = '<span class="muted">not running</span>';
-let prevLive = null;
+const label = (text, tip) => tip ? `<span class="tip" tabindex="0" data-tip="${esc(tip)}">${esc(text)}</span>` : esc(text);
+// rows renders a two-column table: [label, tooltip, value, class]
+const rows = (el, list) => { $(el).innerHTML = list.map(([k, tip, v, cls]) =>
+  `<tr><th>${label(k, tip)}</th><td class="${cls || ""}">${v}</td></tr>`).join(""); };
+const bar = f => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, 100 * f)).toFixed(1)}%"></i></div>`;
+const notRunning = dim("not running");
 
-function point(p) {
-  if (!p) return '<span class="muted">—</span>';
-  const no = p.canonical_no ? ` <span class="muted">#${num(p.canonical_no)}</span>` : "";
-  return `${txLink(p.txid, p.short)}${no}<br><span class="muted">slot ${num(p.slot)}, ${num(p.lag_slots)} slots (${esc(p.lag)}) behind</span>`;
+// Speeds and ETAs come from the page's own samples of the moving positions, kept for 30 minutes and
+// across reloads (where the browser allows): a speed is measured over at least two minutes.
+const SAMPLES_KEY = "dagstore.dashboard.samples", WINDOW_MS = 30 * 60 * 1000, MIN_SPAN_MS = 2 * 60 * 1000;
+let samples = [];
+try { samples = JSON.parse(localStorage.getItem(SAMPLES_KEY) || "[]"); } catch (e) { samples = []; }
+function addSample(s) {
+  samples.push(s);
+  samples = samples.filter(x => s.t - x.t <= WINDOW_MS);
+  try { localStorage.setItem(SAMPLES_KEY, JSON.stringify(samples)); } catch (e) { /* no storage: speeds start over on reload */ }
+}
+// perMin is the speed of a position in slots per minute, null until measured.
+function perMin(key) {
+  const xs = samples.filter(x => x[key] != null);
+  if (xs.length < 2) return null;
+  const a = xs[0], b = xs[xs.length - 1];
+  if (b.t - a.t < MIN_SPAN_MS || b[key] < a[key]) return null;
+  return (b[key] - a[key]) / ((b.t - a.t) / 60000);
+}
+const dur = sec => {
+  if (sec < 60) return "under a minute";
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+};
+// eta of a position catching up a target: remaining slots over its speed less the target's own.
+function eta(remaining, speed, targetSpeed) {
+  if (remaining <= 0) return "reached";
+  if (speed == null) return "measuring…";
+  const closing = speed - (targetSpeed || 0);
+  if (closing <= 0.01) return "not catching up at the current speed";
+  return "about " + dur(remaining / closing * 60);
+}
+const speedText = v => v == null ? "measuring…" : `${v.toFixed(v < 10 ? 1 : 0)} slots/min`;
+let prevLive = null;
+let liveMode = false;
+
+function point(p, extra) {
+  if (!p) return dim("—");
+  const no = p.canonical_no ? " " + dim("#" + num(p.canonical_no)) : "";
+  return `${txLink(p.txid, p.short)}${no}` + line2(`slot ${num(p.slot)}, ${num(p.lag_slots)} slots (${esc(p.lag)}) behind now` + (extra ? "; " + extra : ""));
 }
 
 function renderStatus(st) {
-  $("mode").textContent = st.mode;
+  const lv = st.live, bf = lv ? lv.branch_fetch : null;
+  $("mode").textContent = `${st.version} · ${st.mode}`;
+  $("mode").title = "commit " + st.commit_hash + ", " + st.commit_time;
   const al = st.alarms || [];
   $("alarms").style.display = al.length ? "block" : "none";
   $("alarms").innerHTML = al.map(a => "ALARM: " + esc(a)).join("<br>");
-  $("version").textContent = st.version;
-  $("version").title = "commit " + st.commit_hash + ", " + st.commit_time;
-  rows("where", [
-    ["Starting branch", point(st.starting_branch)],
-    ["Newest sealed canonical", point(st.newest_sealed_canonical)],
-    ["Canonical tip", point(st.canonical_tip)],
-    ["Feeders' LRB", point(st.feeders_lrb)],
-    ["Current slot", num(st.current_slot)],
-  ]);
-  const walker = st.history_walker_slot;
-  const tip = st.canonical_tip ? st.canonical_tip.slot : null, start = st.starting_branch ? st.starting_branch.slot : null;
-  const lv = st.live, bf = lv ? lv.branch_fetch : null;
+
+  const start = st.starting_branch ? st.starting_branch.slot : null, tip = st.canonical_tip ? st.canonical_tip.slot : null;
+  const sealed = st.newest_sealed_canonical ? st.newest_sealed_canonical.slot : null, walker = st.history_walker_slot;
+  addSample({t: Date.now(), fetch: bf && bf.started && !bf.done ? bf.next_slot : null, walker, sealed, tip});
+  const vFetch = perMin("fetch"), vWalker = perMin("walker"), vSealed = perMin("sealed"), vTip = perMin("tip");
+  const span = (a, b) => a != null && b != null && b > a;
+
+  // overview tiles
+  const sealedFrac = span(start, tip) && sealed != null ? (sealed - start) / (tip - start) : null;
+  const tiles = [
+    ["History sealed", "The share of the canonical history held (from the starting branch to the canonical tip) that is sealed: stored in full, linked and signature-checked.",
+      sealedFrac == null ? "—" : (100 * sealedFrac).toFixed(1) + "%", sealedFrac == null ? "" : bar(sealedFrac)],
+    ["Sealed up to", "The ledger time of the newest sealed canonical branch: how far back from now the history is final in this store.",
+      st.newest_sealed_canonical ? esc(st.newest_sealed_canonical.lag) : "—", st.newest_sealed_canonical ? "behind now, slot " + num(sealed) : "nothing sealed yet"],
+    ["Sealing ETA", "When sealing should reach the canonical tip, from its speed over the last 30 minutes less the tip's own advance.",
+      sealed == null || tip == null ? "—" : esc(eta(tip - sealed, vSealed, vTip)), "at " + speedText(vSealed)],
+    ["Gaps", "Transactions referenced but not stored: pending ones are being pulled, lost ones were not found on any source and stay recorded as gaps.",
+      st.missing_pending == null ? "—" : num(st.missing_pending) + " / " + num(st.missing_lost), "pending / lost"],
+    ["Feeders alive", "Nodes or dagstores that push every transaction they take in and answer this store's pulls.",
+      lv ? `${lv.feeders_alive} of ${lv.feeders}` : "—", lv ? "" : "read-only: no live sync"],
+  ];
+  $("tiles").innerHTML = tiles.map(([k, tipText, v, n]) =>
+    `<div class="tile"><div class="k">${label(k, tipText)}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("") + $("tiles").dataset.db;
+
   rows("sync", [
-    ["Branch table fetch", !lv ? notRunning : !bf.started ? "waiting for the first LRB" :
-      bf.done ? `done: slots ${num(bf.feeder_oldest_slot)} … ${num(bf.target_slot)}, ${num(bf.entries)} entries` :
-      `slot ${num(bf.next_slot)} of ${num(bf.feeder_oldest_slot)} … ${num(bf.target_slot)}, ${num(bf.entries)} entries`],
-    ["History walker", walker == null ? (lv ? "waiting for a canonical branch" : notRunning) :
-      `slot ${num(walker)}` + (tip != null && start != null ? `, ${pct(walker - start, tip - start)} of the way to the canonical tip` : "")],
-    ["Canonical lineage held", start == null || tip == null ? "—" : `slots ${num(start)} … ${num(tip)} (${num(tip - start + 1)} slots)`],
+    ["Branch table fetch", "Before history is walked, the list of every branch (the ledger's slot milestones) is read from the feeders' transaction stores, 150 slots a request. A range one feeder answers with a run of empty slots is asked of the next as well.",
+      !lv ? notRunning : !bf.started ? "waiting for the feeders' first answers" :
+      bf.done ? `done ${dim(`— slots ${num(bf.feeder_oldest_slot)} … ${num(bf.target_slot)}, ${num(bf.entries)} entries`)}` :
+      `slot ${num(bf.next_slot)} of ${num(bf.feeder_oldest_slot)} … ${num(bf.target_slot)}` +
+      bar((bf.next_slot - bf.feeder_oldest_slot) / Math.max(1, bf.target_slot - bf.feeder_oldest_slot)) +
+      line2(`${num(bf.entries)} entries; ${speedText(vFetch)}; ETA ${eta(bf.target_slot - bf.next_slot, vFetch, 0)}`)],
+    ["History walker", "Walks the canonical branches in slot order from the starting branch, linking each one's past cone and pulling what is not stored yet. It pauses while 10,000 pulls are pending, so it never runs far ahead of what the feeders can serve.",
+      walker == null ? (lv ? "waiting for the canonical lineage" : notRunning) :
+      `slot ${num(walker)}` + (span(start, tip) ? bar((walker - start) / (tip - start)) : "") +
+      line2((span(start, tip) ? `${pct(walker - start, tip - start)} of the canonical history; ` : "") +
+        `${speedText(vWalker)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - walker, vWalker, vTip)}`)],
+    ["Sealing", "A branch is sealed once its predecessor is sealed and every transaction of its past cone is stored and signature-checked. The newest sealed canonical branch is how far the history is final.",
+      sealed == null ? (lv ? "nothing sealed yet" : dim("—")) :
+      `slot ${num(sealed)}` + (span(start, tip) ? bar((sealed - start) / (tip - start)) : "") +
+      line2((span(start, tip) ? `${pct(sealed - start, tip - start)} of the canonical history; ` : "") +
+        `${speedText(vSealed)}; reaches the canonical tip in ${tip == null ? "—" : eta(tip - sealed, vSealed, vTip)}`)],
+    ["Canonical history held", "The slot range from the starting branch to the canonical tip, numbered as the canonical lineage.",
+      start == null || tip == null ? dim("—") : `slots ${num(start)} … ${num(tip)}` + line2(`${num(tip - start + 1)} slots`)],
   ]);
+
+  rows("where", [
+    ["Starting branch", "The oldest branch of the canonical history held: the history in this store begins here.", point(st.starting_branch)],
+    ["Newest sealed canonical", "The newest canonical branch whose whole past is stored and checked. Nodes that trust this store may delete their own copy of the history below it.",
+      point(st.newest_sealed_canonical, sealed != null && tip != null ? "reaches the canonical tip in " + eta(tip - sealed, vSealed, vTip) : "")],
+    ["Canonical tip", "The newest branch numbered canonical: on the lineage of the feeders' latest reliable branch, at least the canonical depth behind it, so that it no longer changes.",
+      point(st.canonical_tip, vTip == null ? "" : `advances ${vTip.toFixed(1)} slots/min with the network`)],
+    ["Feeders' LRB", "The latest reliable branch the feeders agree on: the ledger's present as the network sees it.", point(st.feeders_lrb)],
+    ["Current slot", "The ledger's current slot by the clock; a slot is about ten seconds.", num(st.current_slot)],
+  ]);
+
   rows("feeders", lv ? [
-    ["Feeders alive", `${lv.feeders_alive} of ${lv.feeders}`, lv.feeders_alive ? "ok" : "bad"],
+    ["Feeders alive", "Nodes or dagstores declared as feeders: each pushes every transaction it takes in, and answers this store's pulls and branch-list requests.",
+      `${lv.feeders_alive} of ${lv.feeders}`, lv.feeders_alive ? "ok" : "bad"],
     ...(lv.feeder_list || []).map(f => [
-      `…${f.peer.slice(-8)}`,
+      `…${f.peer.slice(-8)}`, `Feeder ${f.peer}: its latest LRB answer and age, the oldest slot its transaction store holds, its purge floor if it deletes old history, and the counters since this store started.`,
       `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>` +
-      (f.lrb_slot ? `, LRB ${num(f.lrb_slot)} (${esc(f.lrb_age)} ago)` : ", no LRB yet") +
-      `<br><span class="muted">txstore from ${f.oldest_slot ? num(f.oldest_slot) : "—"}` +
-      (f.purge_floor ? `, purge floor ${num(f.purge_floor)}` : "") +
-      `; ${num(f.pushes)} pushed, ${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts</span>`]),
-    ...((lv.replicas || []).length ? [["Replicas", `${num(lv.to_replicas)} transactions passed on`]].concat(lv.replicas.map(f => [
-      `…${f.peer.slice(-8)}`, `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>`])) :
-      [["Replicas", '<span class="muted">none declared</span>']]),
-    ...((lv.other_dagstores || []).length ? [["Other dagstores", '<span class="muted">asked after the feeders</span>']].concat(lv.other_dagstores.map(f => [
-      `…${f.peer.slice(-8)}`, `${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts`])) : []),
-  ] : [["Feeders", '<span class="muted">none declared</span>'], ["Replicas", '<span class="muted">none declared</span>']]);
+      (f.lrb_slot ? `, LRB ${num(f.lrb_slot)} ${dim(`(${esc(f.lrb_age)} ago)`)}` : dim(", no LRB yet")) +
+      line2(`txstore from slot ${f.oldest_slot ? num(f.oldest_slot) : "—"}` + (f.purge_floor ? `, purge floor ${num(f.purge_floor)}` : "") +
+        `; ${num(f.pushes)} pushed, ${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts`)]),
+    ...((lv.replicas || []).length ? [["Replicas", "Dagstores this one feeds (peering.dagstores): they get every transaction it stores and build their own copy of the history.",
+      `${num(lv.to_replicas)} transactions passed on`]].concat(lv.replicas.map(f => [
+      `…${f.peer.slice(-8)}`, `Replica ${f.peer}.`, `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>`])) :
+      [["Replicas", "Dagstores this one feeds (peering.dagstores). None is declared.", dim("none declared")]]),
+    ...((lv.other_dagstores || []).length ? [["Other dagstores", "Dagstores among the peers that are not feeders, known by their heartbeat: asked for what the feeders lack.", dim("asked after the feeders")]]
+      .concat(lv.other_dagstores.map(f => [`…${f.peer.slice(-8)}`, `Dagstore ${f.peer}.`,
+        `${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts`])) : []),
+  ] : [["Feeders", "This process serves the database read-only: no feeders, no live sync.", dim("none: read-only")]]);
+
   const rate = k => {
     if (!lv || !prevLive) return "—";
     const dt = (Date.now() - prevLive.at) / 1000;
-    return dt > 0 ? ((lv[k] - prevLive[k]) / dt).toFixed(1) + "/s" : "—";
+    const v = (lv[k] - prevLive[k]) / dt;
+    return dt > 0 && v >= 0 ? v.toFixed(1) + "/s" : "—";
   };
   rows("intake", lv ? [
-    ["Pushes", `${rate("pushed")} <span class="muted">(${num(lv.pushed)} since start)</span>`],
-    ["Pulls answered", `${rate("pulled_in")} <span class="muted">(${num(lv.pulled_in)}; ${num(lv.pulls_sent)} sent, ${num(lv.pending_pulls)} pending)</span>`],
-    ["Broad pulls", `${num(lv.broad_pulls)} <span class="muted">(to every peer, for canonical cones only)</span>`],
-    ["Real forks", `${num(lv.renumbered)} <span class="muted">(canonical lineage renumbered)</span>`, lv.renumbered ? "warn" : ""],
-    ["Copies dropped", num(lv.duplicates)],
-    ["Linked", `${rate("linked")} <span class="muted">(${num(lv.linked)})</span>`],
-    ["Refused", `${num(lv.bad_bytes)} bad bytes, ${num(lv.sig_failed)} bad signatures, ${num(lv.version_mismatch)} of a library not held, ${num(lv.not_from_feeders)} not from feeders`,
+    ["Pushes", "Transactions the feeders push as they take them in, copies from several feeders included. The speed is over the last refresh.",
+      `${rate("pushed")} ${dim(`(${num(lv.pushed)} since start)`)}`],
+    ["Pulls", "Transactions asked of one peer at a time, oldest needs first, within the budgets per feeder and overall; pending ones wait for an answer or a retry.",
+      `${rate("pulled_in")} answered` + line2(`${num(lv.pulled_in)} answered, ${num(lv.pulls_sent)} sent, ${num(lv.pending_pulls)} pending`)],
+    ["Broad pulls", "The last resort for a transaction a canonical branch needs and no feeder or dagstore answered: one request to every peer, at most one a second.",
+      num(lv.broad_pulls)],
+    ["Linked", "Transactions whose edges and outputs were written by the walk, after their signature was checked.", `${rate("linked")} ${dim(`(${num(lv.linked)} since start)`)}`],
+    ["Copies dropped", "The same transaction received again, from another feeder or a late answer: dropped before parsing.", num(lv.duplicates)],
+    ["Refused", "Received bytes that did not parse or did not match their transaction ID, bad signatures (pulled again from the next source), transactions of a ledger version this build lacks, and gossip from peers that are not feeders.",
+      `${num(lv.bad_bytes)} bad bytes, ${num(lv.sig_failed)} bad signatures, ${num(lv.version_mismatch)} of an unknown ledger version, ${num(lv.not_from_feeders)} not from feeders`,
       lv.bad_bytes || lv.sig_failed || lv.version_mismatch ? "warn" : ""],
-    ["Stored unparsed", `${num(lv.stored_unparsed)} <span class="muted">(of a library not held; parsed at the next start)</span>`, lv.stored_unparsed ? "warn" : ""],
-    ["Intake queue", num(lv.intake_queue)],
+    ["Stored unparsed", "Transactions of a ledger version this build does not know: kept as bytes and parsed at the next start, once the library is loaded.",
+      num(lv.stored_unparsed), lv.stored_unparsed ? "warn" : ""],
+    ["Real forks", "Times the network's history forked below the canonical tip and the canonical lineage was renumbered from the fork point.",
+      num(lv.renumbered), lv.renumbered ? "warn" : ""],
+    ["Intake queue", "Received transactions waiting for the writer. Near zero while the store keeps up; while it is over half full, pulls pause.",
+      num(lv.intake_queue), lv.intake_queue > 5000 ? "warn" : ""],
   ] : [
-    ["Intake (unlinked)", num(st.intake)],
-    ["Pushes per second", notRunning],
-    ["Pulls per second", notRunning],
+    ["Intake", "Stored transactions not yet linked by a walk.", num(st.intake)],
+    ["Pushes and pulls", "Only the live process receives transactions.", notRunning],
   ]);
   if (lv) prevLive = Object.assign({at: Date.now()}, lv);
-  $("footer").textContent = `up ${st.uptime}` + (st.stats_at ? `, stats of ${new Date(st.stats_at).toLocaleString()}` : ", stats being computed");
+  $("footer").textContent = `up ${st.uptime}` + (st.stats_at ? ` · stats of ${new Date(st.stats_at).toLocaleString()}` : " · stats being computed") +
+    " · speeds measured by this page over the last 30 minutes";
 }
 
 function renderStats(s) {
   const t = s.tx, b = s.branches, f = s.forks, m = s.missing, d = s.database;
   const stored = (t.by_state.linked || {}).count || 0;
+  $("tiles").dataset.db = `<div class="tile"><div class="k">${label("Database", "The SQLite file holding the history, and the disk space left beside it.")}</div>` +
+    `<div class="v">${bytes(d.file_bytes)}</div><div class="n">${bytes(d.disk_free_bytes)} free on disk</div></div>`;
   rows("branches", [
-    ["Branches stored", num(b.total)],
-    ["Canonical", num(b.canonical)],
-    ["Sealed", `${num(b.sealed)} <span class="muted">(${pct(b.sealed, b.total)}; canonical ${num(b.sealed_canonical)})</span>`],
-    ["Sealed with gaps", num(b.with_gaps), b.with_gaps ? "warn" : ""],
-    ["Forks of length 1", `${num(f.length_1)} <span class="muted">(branches that lost their slot)</span>`],
-    ["Forks longer than 1", `<a href="/forks?min_length=2">${num(f.longer)}</a> <span class="muted">(longest ${num(f.max_length)})</span>`],
+    ["Branches stored", "Every branch known: canonical ones, those that lost their slot, and those no node committed.", num(b.total)],
+    ["Canonical", "Branches on the canonical lineage, numbered from the starting branch.", num(b.canonical)],
+    ["Sealed", "Branches whose whole past cone is stored and checked, canonical or not.", `${num(b.sealed)} ${dim(`(${pct(b.sealed, b.total)}; ${num(b.sealed_canonical)} canonical)`)}`],
+    ["Sealed with gaps", "Sealed with some transaction of their cone declared lost.", num(b.with_gaps), b.with_gaps ? "warn" : ""],
+    ["Forks of length 1", "A non-canonical branch whose predecessor is canonical: a branch that lost its slot, about one per sequencer per slot.", num(f.length_1)],
+    ["Forks longer than 1", "Two or more non-canonical branches in a row: competing lineages; a long one is a real fork.",
+      `<a href="/forks?min_length=2">${num(f.longer)}</a> ${dim(`(longest ${num(f.max_length)})`)}`],
   ]);
   const kinds = Object.entries(t.by_kind).sort((x, y) => y[1].count - x[1].count);
+  const kindTip = {sequencer: "Milestones of the sequencers' chains.", branch: "Branch transactions: one sequencer's milestone closing a slot.",
+    mining: "Transits of the mine chain.", plain: "Ordinary transactions: transfers, delegations, requests."};
   rows("txs", [
-    ["Stored", `${num(stored)} <span class="muted">(${bytes((t.by_state.linked || {}).bytes)} raw)</span>`],
-    ["Confirmed", `${num(t.confirmed)} <span class="muted">(${pct(t.confirmed, stored)}; the rest only in losing branches' cones)</span>`],
-    ...kinds.map(([k, v]) => [`  ${k}`, `${num(v.count)} <span class="muted">(${pct(v.count, stored)})</span>`]),
-    ["Accounts, chains", `${num(s.dictionaries.accounts)}, ${Object.entries(s.dictionaries.chains).map(([k, v]) => `${num(v)} ${k}`).join(", ")}`],
+    ["Stored", "Transactions whose bytes are stored and linked into some branch's cone; the size is before compression.",
+      `${num(stored)} ${dim(`(${bytes((t.by_state.linked || {}).bytes)} raw)`)}`],
+    ["Confirmed", "In the past cone of a canonical branch: part of the agreed history. The rest are only in losing branches' cones.",
+      `${num(t.confirmed)} ${dim(`(${pct(t.confirmed, stored)})`)}`],
+    ...kinds.map(([k, v]) => [`· ${k}`, kindTip[k] || "", `${num(v.count)} ${dim(`(${pct(v.count, stored)})`)}`]),
+    ["Accounts, chains", "Distinct accounts and chains seen in the outputs stored.",
+      `${num(s.dictionaries.accounts)} accounts` + line2(Object.entries(s.dictionaries.chains).map(([k, v]) => `${num(v)} ${k}`).join(", "))],
   ]);
   rows("gaps", [
-    ["Missing, pending", `<a href="/missing?state=missing">${num(m.pending)}</a>`, m.pending ? "warn" : "ok"],
-    ["Lost", `<a href="/missing?state=lost">${num(m.lost)}</a>`, m.lost ? "bad" : "ok"],
-    ["Oldest pending", m.oldest_pending_slot == null ? "—" : "slot " + num(m.oldest_pending_slot)],
-    ["Branches sealed with gaps", num(b.with_gaps)],
-    ["Pruned placeholders", num((t.by_state.pruned || {}).count || 0) + ' <span class="muted">(below the starting branch)</span>'],
+    ["Missing, pending", "Referenced by a stored transaction but not stored yet: being pulled from the feeders.",
+      `<a href="/missing?state=missing">${num(m.pending)}</a>`, m.pending ? "warn" : "ok"],
+    ["Lost", "Not found on any source after every retry round: kept for good as an explicit gap in the history.",
+      `<a href="/missing?state=lost">${num(m.lost)}</a>`, m.lost ? "bad" : "ok"],
+    ["Oldest pending", "The oldest slot still waiting for a pull; sealing cannot pass it.", m.oldest_pending_slot == null ? "—" : "slot " + num(m.oldest_pending_slot)],
+    ["Pruned placeholders", "References to transactions below the starting branch or moved to archive segments: known by ID only.",
+      num((t.by_state.pruned || {}).count || 0)],
   ]);
   rows("db", [
-    ["File", `${bytes(d.file_bytes)} <span class="muted">+ WAL ${bytes(d.wal_bytes)}</span>`],
-    ["Per stored transaction", Math.round(d.bytes_per_stored_tx) + " B"],
-    ["History held", d.history_days.toFixed(2) + " days"],
-    ["Per day of history", bytes(d.bytes_per_history_day) + ` <span class="muted">(${bytes(d.bytes_per_history_day * 365)} a year)</span>`],
-    ["Free pages", `${num(d.free_pages)} <span class="muted">(${bytes(d.free_pages * d.page_size)} awaiting incremental vacuum)</span>`],
-    ["Disk free", bytes(d.disk_free_bytes)],
-    ["Archive segments", (d.archive_segments || []).length ? d.archive_segments.map(g =>
-      `<span class="mono">${esc(g.file)}</span> <span class="muted">slots ${num(g.from_slot)}..${num(g.to_slot)}</span>`).join("<br>") :
-      '<span class="muted">none (nothing pruned)</span>'],
+    ["File", "Size of the database file and of its write-ahead log.", `${bytes(d.file_bytes)} ${dim("+ log " + bytes(d.wal_bytes))}`],
+    ["Per stored transaction", "File size over the transactions stored, indexes included; transaction bytes are compressed.", Math.round(d.bytes_per_stored_tx) + " B"],
+    ["History held", "Days of canonical history, from the starting branch to the canonical tip.", d.history_days.toFixed(2) + " days"],
+    ["Per day of history", "File size over the days held, and the same for a year.", bytes(d.bytes_per_history_day) + ` ${dim(`(${bytes(d.bytes_per_history_day * 365)} a year)`)}`],
+    ["Free pages", "Space freed inside the file (by orphan purges or pruning), given back to the disk by incremental vacuum.",
+      `${num(d.free_pages)} ${dim(`(${bytes(d.free_pages * d.page_size)})`)}`],
+    ["Disk free", "Free space on the disk holding the database.", bytes(d.disk_free_bytes)],
+    ["Archive segments", "Old ranges exported to compressed segment files and deleted from the database; a pruned transaction resolves to its segment.",
+      (d.archive_segments || []).length ? d.archive_segments.map(g => `<span class="mono">${esc(g.file)}</span> ${dim(`slots ${num(g.from_slot)} … ${num(g.to_slot)}`)}`).join("<br>") : dim("none: nothing pruned")],
   ]);
   const max = Math.max(...d.tables.map(x => x.bytes), 1);
   $("tables").innerHTML = d.tables.filter(x => x.bytes >= 1e6).map(x =>
-    `<tr><th class="mono">${esc(x.name)}</th><td class="n bar"><span class="fill" style="width:${(100 * x.bytes / max).toFixed(1)}%"></span>` +
-    `<span class="txt">${bytes(x.bytes)}</span></td><td class="n muted">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("") +
-    '<tr><td colspan="3" class="note">tables and indexes under 1 MB not shown</td></tr>';
-  $("libs").innerHTML = "<tr><th>Upgrade</th><th>From slot</th><th>Hash</th><th>Proven</th><th>Against this build</th></tr>" + s.libraries.map(l => {
-    const cls = l.alarm ? "bad" : l.check.startsWith("matches") || l.check === "genesis" ? "ok" : "warn";
-    return `<tr><td>${l.upgrade_index}</td><td class="n">${num(l.activation_slot)}</td><td class="mono">${esc(l.hash.slice(0, 16))}…</td>` +
-      `<td>${l.proven ? "yes" : '<span class="muted">not yet</span>'}</td><td class="${cls}">${esc(l.check)}</td></tr>`;
-  }).join("");
-  const p = s.config.params, c = s.config, dur = ns => (ns / 1e9) + " s";
+    `<tr><th class="mono">${esc(x.name)}</th><td class="n tbar"><span class="fill" style="width:${(100 * x.bytes / max).toFixed(1)}%"></span>` +
+    `<span class="txt">${bytes(x.bytes)}</span></td><td class="n dim">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("") +
+    `<tr><td colspan="3" class="note">tables and indexes under 1 MB not shown</td></tr>`;
+  const h = (text, tipText) => `<th>${label(text, tipText)}</th>`;
+  $("libs").innerHTML = "<thead><tr>" +
+    h("Upgrade", "Index of the ledger library: 0 is genesis, each later one an upgrade activated at a slot.") +
+    h("From slot", "The slot from which this library defines the ledger's rules.") +
+    h("Hash", "Hash of the library; branches commit to it.") +
+    h("Proven", "Fetched from a node with its proof that a branch commits to it, rather than taken from this build.") +
+    h("Against this build", "Whether this build makes the same library for that upgrade; a difference raises an alarm.") +
+    "</tr></thead><tbody>" + s.libraries.map(l => {
+      const cls = l.alarm ? "bad" : l.check.startsWith("matches") || l.check === "genesis" ? "ok" : "warn";
+      return `<tr><td>${l.upgrade_index}</td><td>${num(l.activation_slot)}</td><td class="mono">${esc(l.hash.slice(0, 16))}…</td>` +
+        `<td>${l.proven ? "yes" : dim("not yet")}</td><td class="${cls}">${esc(l.check)}</td></tr>`;
+    }).join("") + "</tbody>";
+  const p = s.config.params, c = s.config, sec = ns => (ns / 1e9) + " s";
   rows("params", [
-    ["CanonicalDepthSlots", num(p.canonical_depth_slots)],
-    ["OrphanPurgeSlots", num(p.orphan_purge_slots)],
-    ["BranchListMaxSlots", num(p.branch_list_max_slots)],
-    ["Pull budget", `${p.history_pulls_per_second}/s overall, ${p.pulls_per_second_per_feeder}/s per feeder, ${p.source_pulls_per_second}/s from a dagstore source, broad ${p.broad_pull_per_second}/s`],
-    ["PullTimeout, HeartbeatPeriod", `${dur(p.pull_timeout)}, ${dur(p.heartbeat_period)}`],
-    ["Missing retries", `${p.missing_retry_rounds} rounds, ${dur(p.missing_retry_interval)} apart`],
-    ["Query API limits", `${dur(c.query_timeout)} per request, ${num(c.max_range_slots)} slots per range, ${num(c.max_limit)} rows per page, ${num(c.max_cone_limit)} vertices per cone`],
-    ["Database", `<span class="mono">${esc(c.db_path)}</span>`],
+    ["Canonical depth", "CanonicalDepthSlots: how far behind the feeders' latest reliable branch a branch must be before it is numbered canonical; competing branches of a slot settle well within it.",
+      `${num(p.canonical_depth_slots)} slots`],
+    ["Orphan purge", "OrphanPurgeSlots: a stored transaction in no branch's cone is deleted once the canonical tip is this far past its slot; if it is included later, it is pulled again.",
+      `${num(p.orphan_purge_slots)} slots`],
+    ["Branch list request", "BranchListMaxSlots: slots per branch-list request to a feeder.", `${num(p.branch_list_max_slots)} slots`],
+    ["Pull budget", "Pulls a second: overall to node feeders, per node feeder, per dagstore source (built to serve history), and broad pulls to every peer. Config keys dagstore.history_pulls_per_second and dagstore.pulls_per_second_per_feeder.",
+      `${p.history_pulls_per_second}/s overall, ${p.pulls_per_second_per_feeder}/s per feeder` + line2(`${p.source_pulls_per_second}/s per dagstore source, ${p.broad_pull_per_second}/s broad`)],
+    ["Pull timeout", "PullTimeout: how long a pull waits for an answer before the next source is asked.", sec(p.pull_timeout)],
+    ["Heartbeat", "HeartbeatPeriod: how often this store announces its sealed branch to every peer.", sec(p.heartbeat_period)],
+    ["Missing retries", "MissingRetryRounds and MissingRetryInterval: rounds over every source, this far apart, before a transaction is declared lost.",
+      `${p.missing_retry_rounds} rounds, ${sec(p.missing_retry_interval)} apart`],
+    ["Query API limits", "Bounds on one request of the query API, which needs no authentication: time, slot range, rows per page, vertices per cone traversal.",
+      `${sec(c.query_timeout)} per request, ${num(c.max_range_slots)} slots per range` + line2(`${num(c.max_limit)} rows per page, ${num(c.max_cone_limit)} vertices per cone`)],
+    ["Stats snapshot", "How often the whole-table figures of /stats are recomputed; slower requests than the threshold are logged.",
+      `every ${sec(c.stats_interval)}; requests over ${sec(c.slow_request)} logged`],
+    ["Database", "The database file this process serves.", `<span class="mono">${esc(c.db_path)}</span>`],
   ]);
-  $("params").insertAdjacentHTML("beforeend", '<tr><td colspan="2" class="note">The sync parameters take effect once the live modules run; this process only serves the database.</td></tr>');
+  if (!liveMode) $("params").insertAdjacentHTML("beforeend",
+    '<tr><td colspan="2" class="note">This process serves the database read-only: the sync parameters apply to a live dagstore.</td></tr>');
 }
 
 async function refresh() {
   try {
     const st = await (await fetch("/status")).json();
-    renderStatus(st);
+    liveMode = !!st.live;
     const r = await fetch("/stats");
-    if (r.ok) renderStats(await r.json());
+    if (r.ok) renderStats(await r.json()); // first: the tiles take the database figures from it
+    renderStatus(st);
   } catch (e) {
     $("mode").textContent = "cannot reach the dagstore: " + e;
   }
 }
 
+$("tiles").dataset.db = "";
 $("q").addEventListener("keydown", e => {
   if (e.key !== "Enter") return;
   const v = e.target.value.trim();

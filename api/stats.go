@@ -17,15 +17,19 @@ import (
 	"github.com/lunfardo314/dagstore"
 	"github.com/lunfardo314/dagstore/archive"
 	"github.com/lunfardo314/dagstore/store"
+	"github.com/lunfardo314/proxima/api/logo"
 	"github.com/lunfardo314/proxima/ledger"
 )
 
 //go:embed dashboard.html
 var dashboardHTML []byte
 
+// dashboardPage carries the Proxima logo, as the node's own pages do.
+var dashboardPage = logo.Page(dashboardHTML, logo.LockupOnLight, logo.MarkOnLight)
+
 func serveDashboard(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(dashboardHTML)
+	_, _ = w.Write(dashboardPage)
 }
 
 // branchPoint is one of the positions of the store: starting branch, sealed tip, canonical tip.

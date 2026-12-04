@@ -3,6 +3,7 @@ package live
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -21,8 +22,8 @@ const branchesPerStep = 50
 // the feeders cannot serve yet, while sealing waits for the oldest anyway.
 const maxPendingPulls = 10_000
 
-// walkStep walks the next branches in slot order (SPEC.md section 6.3): first every non-canonical
-// branch of a slot already passed by the canonical walk, then the next canonical branch.
+// walkStep walks the next canonical branches, in slot order (SPEC.md section 6.3). Losing
+// branches are not walked: only the canonical history is kept.
 func (n *Node) walkStep() error {
 	if len(n.pulls) >= maxPendingPulls {
 		return nil
@@ -30,32 +31,20 @@ func (n *Node) walkStep() error {
 	for i := 0; i < branchesPerStep; i++ {
 		var bid int64
 		var slot uint32
-		canonical := false
-		err := n.queryRow(`SELECT tx, slot FROM branch WHERE walked = 0 AND canonical_no IS NULL AND slot <= ? ORDER BY slot LIMIT 1`, n.walkedSlot).Scan(&bid, &slot)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = n.queryRow(`SELECT tx, slot FROM branch WHERE canonical_no = ?`, n.walkedNo+1).Scan(&bid, &slot)
-			canonical = true
-		}
+		err := n.queryRow(`SELECT tx, slot FROM branch WHERE canonical_no = ?`, n.walkedNo+1).Scan(&bid, &slot)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // nothing to walk until the canonical tip moves
 		}
 		if err != nil {
 			return err
 		}
-		if !canonical {
-			if err = n.assignFork(bid); err != nil {
-				return err
-			}
-		}
-		if err = n.walk(bid, canonical, []int64{bid}); err != nil {
+		if err = n.walk(bid, true, []int64{bid}); err != nil {
 			return err
 		}
 		if _, err = n.exec(`UPDATE branch SET walked = 1 WHERE tx = ?`, bid); err != nil {
 			return err
 		}
-		if canonical {
-			n.walkedNo, n.walkedSlot = n.walkedNo+1, slot
-		}
+		n.walkedNo, n.walkedSlot = n.walkedNo+1, slot
 	}
 	return nil
 }
@@ -138,6 +127,11 @@ func (n *Node) walk(bid int64, canonical bool, from []int64) error {
 				return err
 			}
 			cntConfirmed.Add(1)
+			// linked earlier without a confirmation (a lineage a real fork left): its chain outputs
+			// enter the canonical history now
+			if err := n.writeChainOutputsOf(id); err != nil {
+				return err
+			}
 			deps, err := n.deps(id)
 			if err != nil {
 				return err
@@ -198,6 +192,12 @@ func (n *Node) resumeWaiting(id int64) error {
 	}
 	for _, w := range ws {
 		if err = n.walk(w.branch, w.canonical, []int64{id}); err != nil {
+			return err
+		}
+		// a branch sealed with this transaction as a gap (lost, then found by a later retry) stays
+		// sealed; its gaps are counted again: what it still waits for, lost or pending
+		if _, err = n.exec(`UPDATE branch SET gaps = (SELECT count(*) FROM waiting w JOIN tx t ON t.id = w.tx
+			WHERE w.branch = ?1 AND t.state IN (?2, ?3)) WHERE tx = ?1 AND sealed = 1`, w.branch, store.StateMissing, store.StateLost); err != nil {
 			return err
 		}
 	}
@@ -289,7 +289,7 @@ func (n *Node) link(id, bid int64, canonical bool) (deps []int64, ok bool, err e
 		}
 	}
 	tx.ForEachProducedOutput(func(i byte, o *ledger.Output, oid base.OutputID) bool {
-		err = n.writeOutput(id, i, o, oid)
+		err = n.writeOutput(id, i, o, oid, store.TxKind(tx), canonical)
 		return err == nil
 	})
 	if err != nil {
@@ -306,7 +306,9 @@ func (n *Node) link(id, bid int64, canonical bool) (deps []int64, ok bool, err e
 	return deps, err == nil, err
 }
 
-func (n *Node) writeOutput(id int64, i byte, o *ledger.Output, oid base.OutputID) error {
+// writeOutput writes an output row and, for a chain output confirmed by a canonical branch, its
+// chain_output row: chain_output holds the canonical history only.
+func (n *Node) writeOutput(id int64, i byte, o *ledger.Output, oid base.OutputID, txKind int, confirmed bool) error {
 	f := store.OutputFactsOf(o, oid)
 	var lockKind, account, chain any
 	var err error
@@ -325,8 +327,60 @@ func (n *Node) writeOutput(id int64, i byte, o *ledger.Output, oid base.OutputID
 			return err
 		}
 	}
-	_, err = n.exec(`INSERT OR IGNORE INTO output(tx, idx, amount, lock_kind, account, chain) VALUES (?,?,?,?,?,?)`,
-		id, i, int64(o.TokenBalance()), lockKind, account, chain)
+	if _, err = n.exec(`INSERT OR IGNORE INTO output(tx, idx, amount, lock_kind, account, chain) VALUES (?,?,?,?,?,?)`,
+		id, i, int64(o.TokenBalance()), lockKind, account, chain); err != nil || f.Chain == nil || !confirmed {
+		return err
+	}
+	return n.writeChainOutput(chain.(int64), id, oid, txKind, f.Chain)
+}
+
+// writeChainOutput writes the chain_output row of a chain output.
+func (n *Node) writeChainOutput(chain, txRow int64, oid base.OutputID, txKind int, f *store.ChainFacts) error {
+	var target, master any
+	var err error
+	if f.Dlg != nil {
+		if target, err = n.chainRow(f.Dlg.Target, store.ChainSequencer); err != nil {
+			return err
+		}
+		if master, err = n.dictRow("account", "holder", f.Dlg.Master); err != nil {
+			return err
+		}
+	}
+	_, err = n.exec(store.ChainOutputInsert, store.ChainOutputArgs(chain, oid, txRow, txKind, *f, target, master)...)
+	return err
+}
+
+// writeChainOutputsOf writes the chain_output rows of a stored transaction, parsed again from its
+// bytes: for one confirmed after it was linked.
+func (n *Node) writeChainOutputsOf(id int64) error {
+	var data []byte
+	var dict sql.NullInt64
+	err := n.queryRow(`SELECT bytes, dict FROM tx_bytes WHERE id = ?`, id).Scan(&data, &dict)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // no bytes, no outputs to index
+	}
+	if err != nil {
+		return err
+	}
+	raw, err := n.codec.Decode(dict, data)
+	if err != nil {
+		return err
+	}
+	tx, err := transaction.Parse(raw)
+	if err != nil {
+		return err
+	}
+	tx.ForEachProducedOutput(func(_ byte, o *ledger.Output, oid base.OutputID) bool {
+		f, ok := store.ChainFactsOf(o, oid)
+		if !ok {
+			return true
+		}
+		var chain int64
+		if chain, err = n.chainRow(f.ChainID, f.Kind); err == nil {
+			err = n.writeChainOutput(chain, id, oid, store.TxKind(tx), &f)
+		}
+		return err == nil
+	})
 	return err
 }
 
@@ -401,8 +455,9 @@ func (n *Node) sealStep() error {
 			return err
 		}
 	}
+	// canonical branches only: a branch of an abandoned fork keeps the seal it had
 	rows, err := n.query(`SELECT b.tx, b.predecessor, b.canonical_no IS NOT NULL, b.fork FROM branch b
-		WHERE b.sealed = 0 AND b.walked = 1 ORDER BY b.slot LIMIT 500`)
+		WHERE b.sealed = 0 AND b.walked = 1 AND b.canonical_no IS NOT NULL ORDER BY b.slot LIMIT 500`)
 	if err != nil {
 		return err
 	}
@@ -465,16 +520,19 @@ func (n *Node) sealStep() error {
 	return nil
 }
 
-// purgeOrphans deletes the transactions still in intake once the canonical tip is OrphanPurgeSlots
-// past their slot (SPEC.md section 6.5): every branch up to the tip has been walked, so what no
-// walk linked is in no stored branch's cone. Intake rows have no edges or outputs; branches are
-// never purged, so a branch in intake stays.
+// purgeOrphans deletes what is not history, once the canonical tip is OrphanPurgeSlots past its slot
+// (SPEC.md section 6.5): every branch up to the tip has been walked, so what no walk linked is in no
+// canonical cone. Transactions still in intake go, edges and outputs they have none; losing
+// branches are counted on the canonical branch of their slot and deleted, purgeBranchSlots slots a
+// time, oldest first, since a first sync meets millions of them at once. A branch of an abandoned
+// fork stays.
 func (n *Node) purgeOrphans() error {
 	tip, err := n.metaTxID("canonical_tip")
 	if err != nil || tip == nil || tip.Slot() < uint32(n.params.OrphanPurgeSlots) {
 		return err
 	}
-	floor := base.Slot2Bytes(tip.Slot() - uint32(n.params.OrphanPurgeSlots))
+	floorSlot := tip.Slot() - uint32(n.params.OrphanPurgeSlots)
+	floor := base.Slot2Bytes(floorSlot)
 	if _, err = n.exec(`DELETE FROM tx_bytes WHERE id IN (SELECT id FROM tx WHERE txid < ? AND state = ? AND kind != ?)`,
 		floor, store.StateIntake, store.KindBranch); err != nil {
 		return err
@@ -486,5 +544,62 @@ func (n *Node) purgeOrphans() error {
 	if k, _ := res.RowsAffected(); k > 0 {
 		cntPurged.Add(k)
 	}
+	return n.purgeLosingBranches(floorSlot)
+}
+
+const purgeBranchSlots = 5000
+
+// purgeLosingBranches counts and deletes the losing branches of up to purgeBranchSlots slots below
+// floorSlot. A branch transaction still referenced (an input, an endorsement, the predecessor of a
+// branch kept) or linked into a canonical cone keeps its transaction row; only its branch row goes.
+func (n *Node) purgeLosingBranches(floorSlot uint32) error {
+	var from, to sql.NullInt64
+	if err := n.queryRow(`SELECT min(slot) FROM branch WHERE canonical_no IS NULL AND fork IS NULL AND slot < ?`, floorSlot).Scan(&from); err != nil || !from.Valid {
+		return err
+	}
+	to.Int64 = min(from.Int64+purgeBranchSlots-1, int64(floorSlot)-1)
+	rows, err := n.query(`SELECT slot, count(*) FROM branch WHERE canonical_no IS NULL AND fork IS NULL AND slot BETWEEN ? AND ? GROUP BY slot`, from.Int64, to.Int64)
+	if err != nil {
+		return err
+	}
+	counts := make(map[int64]int64)
+	for rows.Next() {
+		var slot, k int64
+		if err = rows.Scan(&slot, &k); err != nil {
+			rows.Close()
+			return err
+		}
+		counts[slot] = k
+	}
+	rows.Close()
+	var purged int64
+	for slot, k := range counts {
+		if _, err = n.exec(`UPDATE branch SET competitors = competitors + ? WHERE slot = ? AND canonical_no IS NOT NULL`, k, slot); err != nil {
+			return err
+		}
+		purged += k
+	}
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`CREATE TEMP TABLE IF NOT EXISTS gone (id INTEGER PRIMARY KEY)`, nil},
+		{`DELETE FROM gone`, nil},
+		{`INSERT INTO gone SELECT tx FROM branch WHERE canonical_no IS NULL AND fork IS NULL AND slot BETWEEN ? AND ?`, []any{from.Int64, to.Int64}},
+		{`DELETE FROM branch WHERE tx IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM waiting WHERE branch IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM gone WHERE id IN (SELECT id FROM tx WHERE id IN (SELECT id FROM gone) AND state = ?)
+			OR EXISTS (SELECT 1 FROM input WHERE producer = gone.id) OR EXISTS (SELECT 1 FROM endorsement WHERE endorsed = gone.id)
+			OR EXISTS (SELECT 1 FROM branch WHERE predecessor = gone.id)`, []any{store.StateLinked}},
+		{`DELETE FROM missing WHERE tx IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM waiting WHERE tx IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM tx_bytes WHERE id IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM tx WHERE id IN (SELECT id FROM gone)`, nil},
+	} {
+		if _, err = n.exec(q.sql, q.args...); err != nil {
+			return fmt.Errorf("%s: %w", q.sql, err)
+		}
+	}
+	cntLosingBranches.Add(purged)
 	return nil
 }

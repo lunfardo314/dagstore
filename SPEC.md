@@ -6,7 +6,7 @@
 
 - Every node stores every transaction it ever received, raw, in `proximadb.txstore` (Badger, key = txid, value = bytes; [`txstore/txstore.go`](https://github.com/lunfardo314/proxima/blob/develop/txstore/txstore.go)). Nothing deletes from it. Two nodes on one box hold two copies, and neither is guaranteed complete.
 - A node that has run since genesis keeps everything back to genesis, and that database only grows. **Bounding it is the main reason for the dagstore.**
-- The ledger's history is the past cone of the branches of the canonical lineage. Part of what is stored are orphans, which are not history: the share depends on what counts as history (section 8.2.1 measured 6% when every branch's cone is kept, 43% when only canonical cones are).
+- The ledger's history is the past cone of the branches of the canonical lineage, and only that is kept. Everything else that arrives is an orphan and is purged (section 6.5): transactions never included, losing branches, their cones. Section 8.2.1 measured 43% of a node's txstore outside the canonical cones.
 - The tools (`proxi db txstore get|list|audit|crosscheck|dagviz`, [`api/dag_explorer`](https://github.com/lunfardo314/proxima/tree/develop/api/dag_explorer)) are basic, because a key-value store keyed by txid supports only lookup by txid and iteration by slot prefix.
 
 ## 2. Goal
@@ -41,15 +41,15 @@ Working on both at once, an untracked `go.work` in the dagstore checkout points 
 | Term | Meaning |
 |------|---------|
 | **intake** | Raw transactions received and parsed but not yet linked into the DAG. |
-| **branch table** | Every branch the dagstore knows of, canonical or not, with its predecessor (section 6.2). The sync follows it. |
+| **branch table** | The branches of the canonical lineage with their predecessors (section 6.2), the other branches listed or pushed until the orphan purge passes their slot, and the branches of an abandoned fork (section 6.6). The sync follows it. |
 | **lineage** | A chain of branches linked by stem input, back to the starting branch. The stored branches form a tree; normally it is one canonical chain with short side shoots, the competing branches of each slot. |
 | **canonical lineage** | The lineage of the canonical tip. Each of its branches carries its **canonical number**, its position on the lineage counted from the starting branch. |
 | **canonical tip** | The newest branch the dagstore treats as final: on the lineage of the feeders' latest reliable branch (LRB) and at least `CanonicalDepthSlots` (never below 64) behind it. Newer branches have no canonical number yet. |
 | **fork** | A lineage off the canonical one, from its **fork point** (the canonical branch it leaves from) to its tip. Every competing branch that lost its slot is a fork of length 1; a longer fork appears only if the network itself forked. |
-| **sealed branch** | A branch whose past cone is stored back to genesis (or the starting branch), checked, with every missing record resolved or declared lost. A property of a **branch**, canonical or not, not of a slot; the branch ID carries its slot. A **sealed tip** is the newest sealed branch of a lineage. The newest sealed canonical branch is announced to the network. |
+| **sealed branch** | A canonical branch whose past cone is stored back to the starting branch, checked, with every missing record resolved or declared lost. A property of a **branch**, not of a slot; the branch ID carries its slot. The newest sealed canonical branch, the **sealed tip**, is announced to the network. |
 | **starting branch** | The oldest canonical branch kept: the branch at slot 1 on a full store, the oldest unpruned one after pruning. |
 | **confirming branch** of a transaction | The first canonical branch whose past cone contains it; none if it is on no canonical cone. |
-| **kept** transaction | One in the past cone of some stored branch, canonical or not. Everything else is an orphan and is purged (section 6.5). |
+| **kept** transaction | One in the past cone of a canonical branch: part of the agreed history. Everything else is an orphan, purged (section 6.5). |
 | **feeder** | A node, or another dagstore, in mutual trusted peering with the dagstore: it pushes every transaction it takes in, and it is where the dagstore pulls history from. A dagstore feeding another is its **source**, the other its **replica** (section 5.4). |
 | **trusted dagstore** | A dagstore declared in the node's config: the node pushes to it and believes its sealed-branch announcements. |
 
@@ -130,9 +130,9 @@ A dagstore's feeder can be another dagstore. That is the replication mechanism: 
 
 - **Push.** Every transaction its intake accepts for the first time goes to its trusted dagstores, except the peer it came from. Loops end by themselves: a dagstore pushes a txid only when its in-gate sees it first, so in a ring of dagstores each transaction travels each link at most once.
 - **Pulls**, answered from its database at any age. Nodes keep only `keep_slots` of history; a source keeps all of it, so for anything older a replica asks its dagstore feeders first (section 6.3).
-- **Lineage requests** (section 6.2.1). `PullBranchList` is answered from its branch table rather than a txstore scan, and covers every branch the source knows. `PullLRB` is answered with the LRB its own feeders agree on; a replica that also has node feeders counts it as one vote among theirs, one fed by dagstores only follows it.
+- **Lineage requests** (section 6.2.1). `PullBranchList` is answered from its branch table rather than a txstore scan, and covers the branches it holds: the canonical lineage, and the others until its orphan purge passes their slot. `PullLRB` is answered with the LRB its own feeders agree on; a replica that also has node feeders counts it as one vote among theirs, one fed by dagstores only follows it.
 
-**What is replicated: transactions, nothing else.** The replica builds its own branch table, cone walks, signature checks, seals, fork and lost records, independently. None of the source's conclusions are copied. Two dagstores reaching the same sealed branches from the same transactions are a check on each other, and a transaction lost on one may still be found by the other through its own feeders.
+**What is replicated: transactions, nothing else.** The replica builds its own branch table, cone walks, signature checks, seals, fork and lost records, independently. None of the source's conclusions are copied. Two dagstores reaching the same sealed branches from the same transactions are a check on each other, and a transaction lost on one may still be found by the other through its own feeders. A replica learns of a slot's losing branches only while its source still holds them, until the source's orphan purge passes their slot, so a replica fed by dagstores alone counts fewer `competitors`: its count is a lower bound (decided 2026-12-04).
 
 **Uses:**
 
@@ -195,10 +195,10 @@ Stem data carries each branch's total coverage and supply. The dagstore stores t
 
 ### 6.3 History: slot by slot from the feeders, without rushing
 
-The history walker goes forward through the branch table, slot by slot from the starting branch: the canonical branch of the slot first, then the slot's other branches.
+The history walker goes forward through the canonical lineage, slot by slot from the starting branch. Losing branches are not walked: their cones are not kept (section 6.5).
 
-- For branch `b`, walk its cone delta over its predecessor (the carved-out cone walker): inputs (producer = `oid.TransactionID()`) and endorsements, stopping at transactions already reached from `b`'s lineage. A canonical `b` becomes the confirming branch of what it newly reaches; every reached transaction is kept.
-- A referenced txid not in the store is pulled. Only transactions in some branch's cone are pulled during the history pass, so no bandwidth goes to orphans. Keeping losing branches is not free: their cones overlap the canonical cone only partly. Measured on history from before library upgrade 7 (section 8.2.1), each losing branch brought about 3.6 transactions of its own that no canonical cone holds.
+- For canonical branch `b`, walk its cone delta over its predecessor (the carved-out cone walker): inputs (producer = `oid.TransactionID()`) and endorsements, stopping at transactions already confirmed. `b` becomes the confirming branch of what it newly reaches, and every chain output among them gets its `chain_output` row (section 8.1).
+- A referenced txid not in the store is pulled. Only transactions in a canonical cone are pulled during the history pass, so no bandwidth goes to orphans or to losing branches' cones.
 - Once the walk reaches the present, live pushes have usually delivered everything already and the walker only links.
 
 **Pull policy, in order:**
@@ -206,7 +206,7 @@ The history walker goes forward through the branch table, slot by slot from the 
 1. **One feeder at a time.** The branch of slot `s` is served by one feeder, the next slot by the next feeder, rotating. For slots older than the nodes' `keep_slots`, dagstore feeders are asked first: nodes no longer hold them. Pulls are targeted with a new `PullTransactionFromPeer(id, txid)`; today `PullTransactionsFromPeers` broadcasts to every alive peer ([`peering/pull.go`](https://github.com/lunfardo314/proxima/blob/develop/peering/pull.go)).
 2. **Next feeder on a miss.** The pull protocol has no "not found" answer (the server traces and stays silent, `pull_tx_server.go`), so a miss is a timeout (`PullTimeout`, 5 s); the txid then goes to the next feeder, and so on through all feeders.
 3. **Any other dagstore peer** that is not a feeder.
-4. **Broad pull, last resort, canonical cones only.** A pull sent to every alive peer, for transactions in a canonical cone that no feeder and no dagstore has. A gap in a non-canonical branch's cone does not justify loading every peer: it ends at step 3. Rate-limited hard (`BroadPullPerSecond`, 1/s), because it costs every peer a lookup. Answers here are the only intake not from a feeder; the sealer's signature check (section 6.4) covers them.
+4. **Broad pull, last resort.** A pull sent to every alive peer, for a transaction no feeder and no dagstore has. Rate-limited hard (`BroadPullPerSecond`, 1/s), because it costs every peer a lookup. Answers here are the only intake not from a feeder; the sealer's signature check (section 6.4) covers them.
 
 **Pace.** Bounded by `HistoryPullsPerSecond` (default 20) overall and `PullsPerSecondPerFeeder` (default 5); at most one branch delta in flight per feeder. The server side allows 500/s per stream, so this stays far below what a feeder serves anyway. Both are config values: the dagstore is meant to take days over the first sync, not to load the feeders.
 
@@ -214,13 +214,13 @@ The history walker goes forward through the branch table, slot by slot from the 
 
 ### 6.4 Sealer
 
-Branch `b` is sealed when its predecessor is sealed, its cone walk is complete, none of its missing records is pending, and every transaction its cone walk reached has passed the signature check of section 5.3 (ed25519 over the txid, in Go). No EasyFL runs in the dagstore: not `ValidatePartialContext`, which also evaluates the integrity script and applies the blocklist, a node policy that must not decide what history is, and not `ValidateFullContext`. A transaction failing the check has its bytes discarded and is pulled again, from the next source in the ladder. A sealed branch is never unsealed, and nothing in its past cone is ever changed or purged; on each lineage the sealed tip only moves forward. Canonical and non-canonical branches are sealed by the same rule; canonical sealing never waits for a non-canonical one.
+Branch `b` is sealed when its predecessor is sealed, its cone walk is complete, none of its missing records is pending, and every transaction its cone walk reached has passed the signature check of section 5.3 (ed25519 over the txid, in Go). No EasyFL runs in the dagstore: not `ValidatePartialContext`, which also evaluates the integrity script and applies the blocklist, a node policy that must not decide what history is, and not `ValidateFullContext`. A transaction failing the check has its bytes discarded and is pulled again, from the next source in the ladder. A sealed branch is never unsealed, and nothing in its past cone is ever changed or purged; on each lineage the sealed tip only moves forward. Only canonical branches are sealed; a branch of an abandoned fork keeps the seal it had.
 
 ### 6.5 Orphan and intake purge
 
-A transaction at slot `s` that is not kept (in no stored branch's cone), once the canonical tip is past `s + OrphanPurgeSlots`, is deleted with its edges. Junk that parsed but was never included goes the same way, and so do milestones that no branch consolidated.
+A transaction at slot `s` that is not kept (in no canonical branch's cone), once the canonical tip is past `s + OrphanPurgeSlots`, is deleted with its edges. Junk that parsed but was never included goes the same way, and so do milestones that no branch consolidated, and the cones of losing branches.
 
-**Branches are never purged (decided).** Every branch, canonical or not, stays with its cone, sealed by the same rule, for analysis of branch competition ([`kb/research/split_slots.md`](https://github.com/lunfardo314/proxima/blob/develop/kb/research/split_slots.md) and `branch-bias.md` needed exactly that). Measured on history of November 2026 from before library upgrade 7 (section 8.2.1), about 86 branches were produced per slot, nearly every sequencer branching every slot, so about 85 losing branches per slot; since upgrade 7 branching needs 20,000 PROX of own capital or 100,000 of coverage, so fewer are expected. What keeping them costs is measured in section 8.2.1 and reopened in section 13.
+**Only the canonical history is kept (decided 2026-12-04).** A non-canonical branch is an orphan like any other transaction, whatever lineage it is on: its cone is never walked or pulled, and once the canonical tip is `OrphanPurgeSlots` past its slot, its transaction and its row are deleted and the canonical branch of that slot counts it in `competitors`. What of its cone was pushed leaves with the same purge. The one exception is an abandoned fork (section 6.6). The cones of losing branches were measured at 39% of the kept transactions on history before library upgrade 7 (section 8.2.1), most of the pull work of a first sync, and little information; the analyses that needed them ([`kb/research/split_slots.md`](https://github.com/lunfardo314/proxima/blob/develop/kb/research/split_slots.md), `branch-bias.md`) read the nodes' txstores, which keep them for a day or two.
 
 **No bound on late inclusion (checked 2026-11-27).** Node policy does not bound how late a transaction can still enter a canonical cone. The non-branch txid retention (`TxIDStateTTLSlots`, 60 slots) concerns only transactions already committed: the attacher tests a dependency against the baseline's txid records and, finding none, takes it as not in the state, with no trust by age ([`core/attacher/attacher.go`](https://github.com/lunfardo314/proxima/blob/develop/core/attacher/attacher.go), `defineInTheStateStatus`). So a transaction never committed can be solidified and included at any later time, as long as its inputs are still unspent in the baseline: by a later transaction spending its outputs, or by its own bytes submitted again. Only two paths are bounded:
 
@@ -235,14 +235,13 @@ During the first sync, live pushes pile up in intake for slots the history walke
 
 The dagstore stores DAG history, not a decision about it, so a fork is ordinary data.
 
-**Fork table.** One row per fork tip that is not on the canonical lineage: the tip, the fork point (the canonical branch it leaves from), its length and its sealed tip. Normally every row is a branch that lost its slot: length 1, its predecessor the fork point. The branch table carries a fork reference on each non-canonical branch and a canonical number on each canonical one, so "is it canonical", "where does it leave" and "in which order" are each one lookup.
+**Fork table.** One row per abandoned fork: a stretch of lineage this store numbered as canonical, which a real fork then left behind (below). It holds the tip, the fork point (the canonical branch it leaves from) and the length. A branch that only lost its slot is no fork: it is counted on the canonical branch of its slot (section 6.5). The branch table carries a fork reference on each branch of an abandoned fork and a canonical number on each canonical one.
 
 **A real fork.** If the network returns N slots and forks from there, the feeders' LRB moves to a lineage that branches off the canonical one at fork point `F`. The dagstore then:
 
-- keeps everything on the old lineage as it is: its sealed branches stay sealed and their cones stay;
-- turns the old lineage above `F` into a fork row (tip, fork point `F`, length) and clears its branches' canonical numbers;
+- turns the old lineage above `F` into a fork row (tip, fork point `F`, length) and clears its branches' canonical numbers. The abandoned fork stays as it is, its branches sealed or not, with their cones, as the record of the history the network left; only its confirmations and `chain_output` rows go, since those describe the canonical history;
 - numbers the new lineage from `F` on, builds it like any other (branch table, cone walks, sealing) and announces its newest sealed branch from then on;
-- recomputes the confirming branch of transactions confirmed above `F`, the only data that depends on which lineage is canonical.
+- recomputes the confirming branch of transactions confirmed above `F`, and their `chain_output` rows, the data that depends on which lineage is canonical.
 
 In practice there will be no such fork; the design does not depend on that. Consistency of links holds across the whole tree: each branch's stem input points to its predecessor, each transaction's inputs and endorsements point to stored transactions, whichever lineage they belong to.
 
@@ -253,10 +252,10 @@ Package `live`, run by `dagstore -config <file>` beside the query API. One gorou
 - **Intake:** gossip from feeders only, dedup by txid, stage-1 parse, txid check.
 - **Tip and branch table:** `PullLRB` every 10 seconds; the branch list fetched from the feeder's oldest txstore slot to the first LRB, then branches by push.
 - **Canonical numbering:** at `CanonicalDepthSlots` behind the LRB, waiting for any branch of the lineage not stored yet.
-- **The walk:** slot by slot, the canonical branch first, linking, checking each signature and writing edges and outputs.
+- **The walk:** slot by slot along the canonical lineage only, linking, checking each signature and writing edges, outputs and, for each chain output confirmed, its `chain_output` row.
 - **Gaps:** recorded per branch in a table `waiting`; a walk resumes from a transaction when it arrives. A resumed canonical walk takes over what a later canonical branch reached meanwhile, since a transaction is confirmed by the first canonical branch whose cone holds it.
 - **Pulls:** the feeder ladder, at most `PullsPerSecondPerFeeder` per feeder, rounds, then `lost`. The order matters: first the branches the canonical tip waits for (the LRB and its lineage), then the oldest transaction due. Sealing advances in slot order, so in random order each branch waited behind thousands of newer pulls. The budgets are config keys (`dagstore.pulls_per_second_per_feeder`, `dagstore.history_pulls_per_second`). A gap in the LRB's lineage, from pushes a feeder dropped in a burst, is filled by fetching the branch list again over the gap rather than by one pull per branch.
-- **Sealing, forks, orphan purge, heartbeat:** sealing in slot order; fork rows; orphan purge at `OrphanPurgeSlots`; the heartbeat every `HeartbeatPeriod`.
+- **Sealing, forks, orphan purge, heartbeat:** canonical branches sealed in slot order; fork rows for abandoned forks only; orphan purge at `OrphanPurgeSlots`, deleting intake and losing branches, up to 5,000 slots of them a minute, each counted on the canonical branch of its slot; the heartbeat every `HeartbeatPeriod`.
 
 **Libraries** (section 7.1). Those of a new database are fetched from a node API (`dagstore.library_api`), each with its proof, and stored. At every start the ledger's cache gets the stored libraries plus every upgrade the build lists (`ledger.BuildUpgradeLibraries`), so an upgrade the build knows is ready at its slot. Every 10 minutes the network's libraries are fetched again with their proofs:
 
@@ -272,7 +271,7 @@ A transaction whose version the dagstore's libraries do not know raises an alarm
 
 **The rest of the pull ladder.** After the feeders come the other dagstores among the peers, known by their heartbeat, then, for a transaction a canonical branch waits for (or a branch of the LRB's lineage), one broad pull to every peer, at `BroadPullPerSecond`. A step that cannot serve the transaction is skipped: a feeder whose txstore starts above the slot or whose purge floor is above it, a peer not alive or paused. A round in which a step was skipped only because its peer was down or paused does not count towards `lost`: it is tried again after `PullTimeout`. Without that rule a quiet link, which peering reports as not alive for some seconds, made three empty rounds in a row and declared lost transactions that the feeder held. Answers from a peer that is not a feeder are taken only for a txid this dagstore pulled, checked against the bytes, and never stored unparsed. Pulls go out in batches every 100 ms within their budgets: `PullsPerSecondPerFeeder` per node feeder and `HistoryPullsPerSecond` over them all, `SourcePullsPerSecond` per dagstore, feeder or not. A missing record names the peers asked in its last round.
 
-**The trailing check of the branch list.** A push that a full send queue drops is recovered by pull only if something references the transaction; a losing branch is referenced by nothing, so it would never enter the branch table. Once a minute, while the canonical tip moves, the branch list is fetched again for at most `BranchListMaxSlots` slots after the last slot checked, never past the canonical tip. A branch it finds missing is claimed and then walked and pulled like any other. The load is one request a minute.
+**The trailing check of the branch list.** A push that a full send queue drops is recovered by pull only if something references the transaction; a losing branch is referenced by nothing, so it would be missing from the count of its slot's competitors. Once a minute, while the canonical tip moves, the branch list is fetched again for at most `BranchListMaxSlots` slots after the last slot checked, never past the canonical tip. A branch it finds missing is claimed and then walked and pulled like any other. The load is one request a minute.
 
 **Real forks** (section 6.6). When the feeders' LRB leaves the canonical lineage at a numbered branch F below the canonical tip, everything happens in one SQL transaction:
 
@@ -282,7 +281,7 @@ A transaction whose version the dagstore's libraries do not know raises an alarm
 - the fork rows the change touches are deleted and built again by the walk's own rule, in slot order: the forks of the newly canonical branches, the forks leaving from a demoted branch, and the demoted branches themselves, now one fork from F;
 - the walk, the sealed tip and the canonical tip move back to F.
 
-The canonical walk then confirms the new lineage's cones. Nothing stored or sealed changes. Checked on a synthetic branch table of two lineages split at slot 100, with transactions shared by both cones, transactions on one side only, and a losing branch forking off the old lineage above F. A store that followed lineage A to slot 236 and then saw the LRB move to B ends equal to a store that followed B from the start: canonical lineage, confirmations, fork rows with their sealed tips, branch-to-fork assignment, sealed and canonical tips, and the walk position after a restart. A lineage that meets the stored one only below the starting branch is refused, with an error.
+The canonical walk then confirms the new lineage's cones. Nothing stored or sealed changes. Checked on a synthetic branch table of two lineages split at slot 100, with transactions shared by both cones, transactions on one side only, and a losing branch forking off the old lineage above F. A store that followed lineage A to slot 236 and then saw the LRB move to B ends equal to a store that followed B from the start: canonical lineage, confirmations, sealed and canonical tips, and the walk position after a restart. Only the store that switched holds a fork: A101 to A236 from A100, abandoned as it was; the losing branch is a competitor in both. A second test checks the purge of losing branches: counted per slot on the canonical branch, deleted below the floor, a transaction still named as a predecessor kept, no predecessor left dangling. A lineage that meets the stored one only below the starting branch is refused, with an error.
 
 **Not built yet:** renumbering below the starting branch.
 
@@ -348,8 +347,9 @@ Every transaction gets a small integer id (the SQLite rowid) and every edge refe
 | `endorsement` | `tx`, `idx`, `endorsed` | Index on `endorsed` |
 | `output` | `tx`, `idx`, `amount`, `lock_kind`, `account`, `chain` | Parsed with `txbuildercore` (`ClassifyChain`, lock classifiers); indexes on `account`, `chain` |
 | `account`, `chain`, `lock_kind` | `id`, holder ID, chain ID or lock name UNIQUE, chain kind | Dictionaries, so outputs carry integers |
-| `branch` | `tx`, `slot`, `sequencer`, `predecessor`, `total_coverage`, `total_supply`, `slot_inflation`, `canonical_no` (null if not canonical), `fork` (null if canonical), `sealed`, `gaps` | The branch table: every branch known, canonical or not |
-| `fork` | `id`, `tip`, `fork_point`, `length`, `sealed_tip` | One row per non-canonical tip; normally length 1 |
+| `branch` | `tx`, `slot`, `sequencer`, `predecessor`, `total_coverage`, `total_supply`, `slot_inflation`, `canonical_no` (null if not canonical), `fork` (null if canonical), `sealed`, `gaps`, `competitors` | The branch table: the canonical lineage, the branches of abandoned forks, and the other branches listed or pushed until the orphan purge passes their slot. `competitors` counts the branches that lost to a canonical branch in its slot |
+| `fork` | `id`, `tip`, `fork_point`, `length`, `sealed_tip` | One row per abandoned fork (section 6.6) |
+| `chain_output` | `chain`, `slot`, `height`, `tx`, `idx` (the key), `kind`, `tx_kind`, `balance`, `frozen`, `branch_height`, `origin_slot`, `inflation`, `branch_bonus`, `seq_name`, `seq_min_fee`, `seq_asked_bonus`, `seq_margin`, `dlg_target`, `dlg_master`, `dlg_cut`, `dlg_state`, `dlg_frozen_epoch` | Every chain output of the canonical history with the values it carries: kind (sequencer, foundry, delegation, mine, other), balance, frozen coverage, height (the transition counter), branch height, origin slot, cumulative chain inflation and branch bonus, a sequencer's name, minimum fee, asked bonus and margin, a delegation's target, master, cut and freeze state. The key orders one chain's outputs in its own time, the height ordering those of one slot; an index on `slot` serves queries across chains |
 | `missing` | `tx`, `referenced_by`, `first_needed`, `tried` | Retry bookkeeping for placeholder rows |
 | `library` | `upgrade_index`, `activation_slot`, `hash`, `json` | Section 7.1 |
 | `meta` | key, value | Ledger identity, starting branch, canonical tip, schema version |
@@ -415,6 +415,12 @@ The offline import prototype (`cmd/dagstore-import`) loaded the txstore of an ac
 **Splitting** is a migration of `tx_bytes` (most of the size) into per-period files: `ATTACH` a new file, copy a slot range of `tx_bytes` into it, delete it from the main file, incremental vacuum. The ids do not change, so no other table is touched; readers look up bytes in the main file, then in the attached ones.
 
 The one thing that does not split well is the account index, written all over the file. If the hot window must hold several TB, a server database (PostgreSQL) is the alternative; nothing in the design above depends on SQLite in particular.
+
+### 8.2.2 Schema 4: the canonical history only, chain outputs
+
+Schema 4 holds only the canonical history (section 6.5) and adds `chain_output` and `branch.competitors` (section 8.1). The chain queries (section 11) take `from_slot` and `to_slot`, both optional: `to_slot` defaults to the newest output concerned, `from_slot` to 999 slots before it; a chain normally has one output a slot, a sequencer several. A database of an earlier schema is not migrated: the dagstore refuses it at start, and a store is synced again from an empty database (decided 2026-12-04).
+
+Measured on the same history as section 8.2.1, imported canonical-only: 5,782,666 transactions kept, all confirmed, against 9,490,128 with every cone; 1,013,871 losing branches counted, none stored; no missing record (the 123 of the full import were all in losing cones); 4.82 GB instead of 7.15, 833 bytes per kept transaction with `chain_output` and its index; the import walk 15 minutes instead of 28. `chain_output` holds 5,780,877 rows: 5,766,698 sequencer outputs, 10,767 of the mine chain, 3,412 delegations. A live replay of 380 slots matches the import in canonical lineage, confirmations, kept transactions and every `chain_output` row with its values (85,343 rows over 180 slots).
 
 ### 8.3 Pruning to the archive
 
@@ -498,7 +504,9 @@ REST, JSON, read-only, on its own port, paged by cursor, with per-request limits
 | `/forks?from_slot&to_slot&min_length` | fork tips with fork point and length; `min_length=2` lists real forks only |
 | `/past_cone/{txid}?depth&limit`, `/future_cone/{txid}?...` | traversals |
 | `/account/{holder}` | outputs produced and consumed by an account over time |
-| `/chain/{chainID}` | every transition of a chain (sequencers, delegations, the mine chain, foundries) |
+| `/chain/{chainID}?from_slot&to_slot` | the chain's outputs along the canonical history, in its own time order, each with the values `chain_output` holds and what consumed it |
+| `/chain_outputs?from_slot&to_slot&kind` | the outputs of every chain over a slot range, optionally of one kind |
+| `/chains?kind&active_from_slot` | every chain with its kind, first and last slot and newest output |
 | `/confirmed_in/{branch}` | transactions whose confirming branch is this one |
 | `/missing?state` | missing and lost records |
 | `/export?from_slot&to_slot` | raw bytes in slot order, streamed, for another dagstore and for analysers |
@@ -538,6 +546,8 @@ How far back a feeder's txstore reaches and its purge floor come from the feeder
 - **Printing a transaction** (`/tx`) uses proxima's printers, which read what partial-context validation sets up, so it runs there, with the library of the transaction's slot. It is display only: nothing stored or sealed depends on it, and a failure is shown beside the text.
 - **The dashboard** shows the panels of section 11.1 from `/status` and `/stats`. The sync, feeder and intake panels say "not running" until the live modules exist.
 
+**Chain queries.** `/chain/{chainID}` reads one chain's outputs from `chain_output`'s key, in the chain's own order (slot, then height), each with every value of section 8.1 and the transactions that consumed it; `from_slot` and `to_slot` default to the chain's newest output and 999 slots before it, and a page holds at most 1,000 rows, the `next` cursor continuing within the range. `/chain_outputs` reads the slot index across chains, optionally of one kind. `/chains` lists the chains in the order first seen, each with the kind, slot and values of its newest output and its first slot, one key lookup each, filtered by `kind` and `active_from_slot`. `/output/{oid}` adds the chain values of a chain output. On the canonical-only import: 1,000 outputs of one sequencer in 50 ms.
+
 On the imported database (9.5 M transactions, 10.8 GB): lookups by txid, output, account, chain, slot and branch answer in about 1 ms; a 1,000-slot range with a filter that matches nothing in 0.3 s; a past cone of 10,000 vertices in 0.5 s; the 512 transactions one branch confirms in 30 ms.
 
 ## 12. Rollout
@@ -561,13 +571,13 @@ Broad pulls have no metric, since they are not built.
 
 ## 13. Open questions
 
-**Open: the cones of losing branches.** Section 8.2.1 found 86 branches per slot on history before library upgrade 7, and their cones adding 39% to the kept transactions. The choices: keep them as decided; keep every losing branch's own transaction but not the part of its cone outside canonical history, recorded as placeholders of a new state; or decide after measuring history after upgrade 7, where fewer branches are expected.
+**Decided 2026-12-04: only the canonical history is kept** (section 6.5). Losing branches are counted on the canonical branch of their slot; branches of abandoned forks keep their own transactions, not their cones.
 
 Decided on 2026-11-22:
 
 - role advertisement through the heartbeat (section 5.1);
 - one trusted announcement is enough before a node deletes (section 7.2);
-- every branch kept and sealed (sections 6.5, 6.6), reopened above for the cost of their cones;
+- only the canonical history kept, losing branches counted on the canonical branch of their slot, abandoned forks kept as they were (sections 6.5, 6.6; 2026-12-04, replacing "every branch kept and sealed");
 - libraries fetched with their proof and checked against the build; a dagstore not upgraded stops at the first transaction version it does not know, and nodes keep everything meanwhile (section 7.1);
 - one SQLite file, created with incremental auto-vacuum so it can be pruned and split later (section 8.2); the prototype loading real history is the first implementation milestone;
 - tip and branch table over peering only, no node API; a lineage is canonical only from `CanonicalDepthSlots`, at least 64, behind the LRB (section 6.2).

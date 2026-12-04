@@ -23,8 +23,9 @@ import (
 //
 // One dagstore follows A until it is canonical up to slot 236, then the feeders' LRB moves to B's
 // tip. Another follows B from the start. After the renumbering both must hold exactly the same
-// canonical lineage, confirmations, fork rows and sealed tip, and a restart must resume where the
-// walk stands.
+// canonical lineage, confirmations and sealed tip, and a restart must resume where the walk stands.
+// Only the store that switched holds a fork: the stretch of A it had numbered canonical, A101 to
+// A236, abandoned as it was. The losing branch L is a competitor in both, never a fork.
 func TestRealFork(t *testing.T) {
 	switched := newForkNode(t, "switched")
 	switched.follow(t, "A300")
@@ -53,9 +54,6 @@ func TestRealFork(t *testing.T) {
 	for _, q := range []struct{ name, query string }{
 		{"canonical lineage", `SELECT t.txid FROM branch b JOIN tx t ON t.id = b.tx WHERE b.canonical_no IS NOT NULL ORDER BY b.canonical_no`},
 		{"confirmations", `SELECT t.txid || c.txid FROM tx t JOIN tx c ON c.id = t.confirming_branch ORDER BY t.txid`},
-		{"forks", `SELECT tp.txid || coalesce(fp.txid, '') || f.length || coalesce(st.txid, '') FROM fork f JOIN tx tp ON tp.id = f.tip
-			LEFT JOIN tx fp ON fp.id = f.fork_point LEFT JOIN tx st ON st.id = f.sealed_tip ORDER BY tp.txid`},
-		{"branch forks", `SELECT t.txid || tp.txid FROM branch b JOIN tx t ON t.id = b.tx JOIN fork f ON f.id = b.fork JOIN tx tp ON tp.id = f.tip ORDER BY t.txid`},
 		{"sealed tip", `SELECT value FROM meta WHERE key IN ('sealed_tip', 'canonical_tip') ORDER BY key`},
 	} {
 		a, b := switched.strings(t, q.query), fresh.strings(t, q.query)
@@ -63,15 +61,20 @@ func TestRealFork(t *testing.T) {
 			t.Errorf("%s differ: %d rows after the fork, %d following B from the start\n%q\n%q", q.name, len(a), len(b), a, b)
 		}
 	}
-	// the old lineage above the fork point is one fork from A100, the losing branch L another
-	var length int
-	must(t, switched.n.queryRow(`SELECT f.length FROM fork f JOIN tx t ON t.id = f.tip WHERE t.txid = ?`, forkTxID("A236")).Scan(&length))
-	if length != 136 {
-		t.Errorf("fork of the old lineage has length %d, want 136", length)
+	// the store that switched holds one abandoned fork: A101..A236 from A100, every branch of it in it
+	forks := func(f *forkNode) []string {
+		return f.strings(t, `SELECT tp.txid || fp.txid || f.length FROM fork f JOIN tx tp ON tp.id = f.tip JOIN tx fp ON fp.id = f.fork_point`)
 	}
-	must(t, switched.n.queryRow(`SELECT f.length FROM fork f JOIN tx t ON t.id = f.tip WHERE t.txid = ?`, forkTxID("L150")).Scan(&length))
-	if length != 50 {
-		t.Errorf("fork of L150 has length %d, want 50 (A101..A149 and L150)", length)
+	if got := forks(switched); len(got) != 1 || got[0] != string(forkTxID("A236"))+string(forkTxID("A100"))+"136" {
+		t.Errorf("forks after the switch: %q, want one: A236 from A100, length 136", got)
+	}
+	var members int
+	must(t, switched.n.queryRow(`SELECT count(*) FROM branch WHERE fork IS NOT NULL`).Scan(&members))
+	if members != 136 {
+		t.Errorf("%d branches in the abandoned fork, want 136", members)
+	}
+	if got := forks(fresh); len(got) != 0 {
+		t.Errorf("forks following B from the start: %q, want none", got)
 	}
 
 	walkedNo, walkedSlot := switched.n.walkedNo, switched.n.walkedSlot
@@ -212,4 +215,67 @@ func (f *forkNode) strings(t *testing.T, query string) []string {
 	}
 	must(t, rows.Err())
 	return ret
+}
+
+// Losing branches below the purge floor are counted on the canonical branch of their slot and
+// deleted (SPEC.md section 6.5). Lineage B loses to A here; as in a live store, its branches were
+// never walked, so they have no edges. With the canonical tip at A236 and OrphanPurgeSlots 50, the
+// floor is slot 186: B101..B185 and L150 go, A150 counting two competitors and the other A
+// branches of those slots one. B185's transaction stays, since B186, above the floor, names it as
+// its predecessor; nothing at or above the floor is touched.
+func TestLosingBranchesPurged(t *testing.T) {
+	f := newForkNode(t, "losing")
+	n := f.n
+	n.params.OrphanPurgeSlots = 50
+	for s := 101; s <= 300; s++ {
+		id := f.ids[fmt.Sprintf("B%d", s)]
+		for _, q := range []string{`DELETE FROM input WHERE tx = ?`, `DELETE FROM endorsement WHERE tx = ?`, `UPDATE tx SET state = 1 WHERE id = ?`} {
+			_, err := n.exec(q, id)
+			must(t, err)
+		}
+	}
+	for _, q := range []string{`DELETE FROM input WHERE tx = ?`, `UPDATE tx SET state = 1 WHERE id = ?`} {
+		_, err := n.exec(q, f.ids["L150"])
+		must(t, err)
+	}
+	f.follow(t, "A300")
+	must(t, n.purgeOrphans())
+
+	competitors := func(name string) (c int) {
+		must(t, n.queryRow(`SELECT competitors FROM branch WHERE tx = ?`, f.ids[name]).Scan(&c))
+		return
+	}
+	if c := competitors("A150"); c != 2 {
+		t.Errorf("A150 counts %d competitors, want 2 (B150, L150)", c)
+	}
+	if c := competitors("A120"); c != 1 {
+		t.Errorf("A120 counts %d competitors, want 1", c)
+	}
+	if c := competitors("A200"); c != 0 {
+		t.Errorf("A200, above the floor, counts %d competitors, want 0", c)
+	}
+	rows := func(q string) (c int) {
+		must(t, n.queryRow(q).Scan(&c))
+		return
+	}
+	if c := rows(`SELECT count(*) FROM branch WHERE canonical_no IS NULL AND slot < 186`); c != 0 {
+		t.Errorf("%d losing branches below the floor remain", c)
+	}
+	// A237..A300, above the canonical tip, are not numbered yet: counted separately
+	if c := rows(`SELECT count(*) FROM branch WHERE canonical_no IS NULL AND slot >= 186`); c != 115+64 {
+		t.Errorf("%d unnumbered branches at or above the floor, want 179 (B186..B300, A237..A300)", c)
+	}
+	exists := func(name string) bool {
+		var one int
+		return n.queryRow(`SELECT 1 FROM tx WHERE id = ?`, f.ids[name]).Scan(&one) == nil
+	}
+	if exists("B120") || exists("L150") {
+		t.Errorf("transactions of purged losing branches remain")
+	}
+	if !exists("B185") {
+		t.Errorf("B185 deleted though B186 names it as its predecessor")
+	}
+	if c := rows(`SELECT count(*) FROM branch b LEFT JOIN tx t ON t.id = b.predecessor WHERE b.predecessor IS NOT NULL AND t.id IS NULL`); c != 0 {
+		t.Errorf("%d branches with a dangling predecessor", c)
+	}
 }

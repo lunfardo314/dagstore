@@ -95,6 +95,8 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /future_cone/{txid}", s.futureCone)
 	handle("GET /account/{holder}", s.account)
 	handle("GET /chain/{chainID}", s.chain)
+	handle("GET /chains", s.chains)
+	handle("GET /chain_outputs", s.chainOutputsInRange)
 	handle("GET /confirmed_in/{branch}", s.confirmedIn)
 	handle("GET /missing", s.missing)
 	handle("GET /export", s.export)

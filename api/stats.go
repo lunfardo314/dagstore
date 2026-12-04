@@ -127,7 +127,7 @@ type Status struct {
 	Intake         *int64     `json:"intake,omitempty"`
 	MissingPending *int64     `json:"missing_pending,omitempty"`
 	MissingLost    *int64     `json:"missing_lost,omitempty"`
-	LongForks      *int64     `json:"forks_longer_than_1,omitempty"`
+	AbandonedForks *int64     `json:"abandoned_forks,omitempty"`
 	StatsAt        *time.Time `json:"stats_at,omitempty"`
 	Uptime         string     `json:"uptime"`
 	Alarms         []string   `json:"alarms"`
@@ -187,7 +187,7 @@ func (s *Server) currentStatus(ctx context.Context) (*Status, error) {
 	if snap := s.stats.Load(); snap != nil {
 		st.Intake = ptr(snap.Tx.ByState["intake"].Count)
 		st.MissingPending, st.MissingLost = ptr(snap.Missing.Pending), ptr(snap.Missing.Lost)
-		st.LongForks = ptr(snap.Forks.Longer)
+		st.AbandonedForks = ptr(snap.Forks.Abandoned)
 		st.StatsAt = &snap.ComputedAt
 	}
 	return st, nil
@@ -246,10 +246,10 @@ type Stats struct {
 		Sealed          int64 `json:"sealed"`
 		SealedCanonical int64 `json:"sealed_canonical"`
 		WithGaps        int64 `json:"with_gaps"`
+		Competitors     int64 `json:"competitors"` // losing branches counted on the canonical branches
 	} `json:"branches"`
 	Forks struct {
-		Length1   int64 `json:"length_1"`
-		Longer    int64 `json:"longer"`
+		Abandoned int64 `json:"abandoned"` // lineages a real fork left
 		MaxLength int64 `json:"max_length"`
 	} `json:"forks"`
 	Missing struct {
@@ -348,13 +348,12 @@ func (s *Server) computeStats(ctx context.Context) (*Stats, error) {
 
 	b := &st.Branches
 	if err = s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(canonical_no IS NOT NULL), 0), coalesce(sum(sealed), 0),
-		coalesce(sum(sealed AND canonical_no IS NOT NULL), 0), coalesce(sum(gaps > 0), 0) FROM branch`).
-		Scan(&b.Total, &b.Canonical, &b.Sealed, &b.SealedCanonical, &b.WithGaps); err != nil {
+		coalesce(sum(sealed AND canonical_no IS NOT NULL), 0), coalesce(sum(gaps > 0), 0), coalesce(sum(competitors), 0) FROM branch`).
+		Scan(&b.Total, &b.Canonical, &b.Sealed, &b.SealedCanonical, &b.WithGaps, &b.Competitors); err != nil {
 		return nil, err
 	}
 	f := &st.Forks
-	if err = s.db.QueryRowContext(ctx, `SELECT coalesce(sum(length = 1), 0), coalesce(sum(length > 1), 0), coalesce(max(length), 0) FROM fork`).
-		Scan(&f.Length1, &f.Longer, &f.MaxLength); err != nil {
+	if err = s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(length), 0) FROM fork`).Scan(&f.Abandoned, &f.MaxLength); err != nil {
 		return nil, err
 	}
 	var oldest sql.NullInt64

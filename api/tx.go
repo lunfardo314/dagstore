@@ -296,8 +296,9 @@ func (s *Server) render(ctx context.Context, raw []byte, slot uint32) (parsed, d
 
 type outputDetail struct {
 	*outputRow
-	Producer *txRow `json:"producer"`
-	Parsed   string `json:"parsed,omitempty"`
+	Producer    *txRow       `json:"producer"`
+	ChainOutput *chainOutput `json:"chain_output,omitempty"` // the values a chain output carries
+	Parsed      string       `json:"parsed,omitempty"`
 }
 
 func (s *Server) output(w http.ResponseWriter, r *http.Request) error {
@@ -323,6 +324,9 @@ func (s *Server) output(w http.ResponseWriter, r *http.Request) error {
 		return notFound("output %s is not in the store", oid.StringShort())
 	}
 	d := &outputDetail{outputRow: outs[0], Producer: producer}
+	if d.ChainOutput, err = s.chainOutputOf(ctx, producer.id, int(oid.Index())); err != nil {
+		return err
+	}
 	if raw, err := s.txBytes(ctx, producer.id); err != nil {
 		return err
 	} else if raw != nil {

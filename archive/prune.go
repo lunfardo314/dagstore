@@ -113,6 +113,9 @@ func Prune(db *sql.DB, manifestPath string) error {
 			return fmt.Errorf("%s: %w", q, err)
 		}
 	}
+	if _, err = tx.Exec(`DELETE FROM chain_output WHERE slot <= ?`, m.ToSlot); err != nil { // by the slot index
+		return err
+	}
 	res, err := tx.Exec(`DELETE FROM tx WHERE txid < ? AND id NOT IN (SELECT id FROM keep)
 		AND NOT EXISTS (SELECT 1 FROM input WHERE producer = tx.id) AND NOT EXISTS (SELECT 1 FROM endorsement WHERE endorsed = tx.id)`, hi)
 	if err != nil {

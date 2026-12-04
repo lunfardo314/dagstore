@@ -3,6 +3,7 @@ package live
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -21,6 +22,9 @@ var cntLinked, cntSigFailed, cntPullsSent, cntBroadPulls, cntLost, cntPurged, cn
 // sealing counters, since start: branches sealed, and transactions given their confirming branch by
 // the canonical walk (part of the canonical history)
 var cntSealedBranches, cntConfirmed atomic.Int64
+
+// losing branches counted on the canonical branch of their slot and deleted, since start
+var cntLosingBranches atomic.Int64
 
 // pullState is the pull ladder of one missing transaction (SPEC.md section 6.3): the feeders in
 // turn, then the other dagstores among the peers, each given PullTimeout, then, for a transaction a
@@ -180,25 +184,34 @@ func (n *Node) pullDue() error {
 	return nil
 }
 
-// budget counts what was used in the current second.
+// budget spends pulls at a steady rate: perSecond a second, refilled continuously and held to a
+// fifth of a second's worth, so the pulls of a second go out about evenly over it instead of in a
+// burst when a new second starts. A burst overflows a feeder's bounded send queue, whose answers
+// then drop and look like a feeder not answering.
 type budget struct {
-	at   time.Time
-	used int
+	at     time.Time
+	tokens float64
+}
+
+func (b *budget) refill(now time.Time, perSecond int) {
+	if !b.at.IsZero() {
+		b.tokens += now.Sub(b.at).Seconds() * float64(perSecond)
+	}
+	b.at = now
+	b.tokens = min(b.tokens, max(1, float64(perSecond)/5))
 }
 
 func (b *budget) has(now time.Time, perSecond int) bool {
-	return now.Sub(b.at) >= time.Second || b.used < perSecond
+	b.refill(now, perSecond)
+	return b.tokens >= 1
 }
 
-// take uses one unit if there is one left this second.
+// take uses one pull if there is one left.
 func (b *budget) take(now time.Time, perSecond int) bool {
-	if now.Sub(b.at) >= time.Second {
-		b.at, b.used = now, 0
-	}
-	if b.used >= perSecond {
+	if !b.has(now, perSecond) {
 		return false
 	}
-	b.used++
+	b.tokens--
 	return true
 }
 
@@ -398,4 +411,36 @@ func RetryLost(db *sql.DB) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// retryLostOnNewFeeders puts the lost transactions back to pending when a start finds a feeder the
+// store has not had before: a transaction no feeder had may be on the new one. The feeders are kept
+// in meta.
+func (n *Node) retryLostOnNewFeeders() error {
+	var prev []byte
+	err := n.db.QueryRow(`SELECT value FROM meta WHERE key = 'feeders'`).Scan(&prev)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	known := make(map[string]bool)
+	for _, id := range strings.Fields(string(prev)) {
+		known[id] = true
+	}
+	var cur []string
+	added := false
+	for _, fd := range n.feeders {
+		cur = append(cur, fd.id.String())
+		added = added || !known[fd.id.String()]
+	}
+	if added { // also the first start with this build, which has no list yet
+		k, err := RetryLost(n.db)
+		if err != nil {
+			return err
+		}
+		slog.Info("a new feeder: lost transactions put back to pending", "count", k)
+	}
+	slices.Sort(cur)
+	_, err = n.db.Exec(`INSERT INTO meta(key, value) VALUES ('feeders', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		strings.Join(cur, " "))
+	return err
 }

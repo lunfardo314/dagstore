@@ -114,3 +114,28 @@ func TestFeederPausedOnce(t *testing.T) {
 		t.Errorf("timeouts counted %d, want %d", f.timeouts.Load(), 4*silentPullsMax)
 	}
 }
+
+// The pull budget spends at a steady rate: over a second, about perSecond pulls, and within a tenth
+// of a second never more than a fifth of a second's worth, so a feeder's send queue never gets a
+// second's pulls at once.
+func TestPullBudgetSteady(t *testing.T) {
+	var b budget
+	start := time.Now()
+	b.take(start, 100) // first use starts the clock with a full allowance of 20
+	sent, maxPerTick := 1, 0
+	for tick := 1; tick <= 50; tick++ { // 5 s in 100 ms ticks, as the pull loop runs
+		now := start.Add(time.Duration(tick) * 100 * time.Millisecond)
+		n := 0
+		for b.take(now, 100) {
+			n++
+		}
+		sent += n
+		maxPerTick = max(maxPerTick, n)
+	}
+	if sent < 490 || sent > 530 {
+		t.Errorf("%d pulls in 5 s at 100/s", sent)
+	}
+	if maxPerTick > 20 {
+		t.Errorf("%d pulls in one tick: a burst", maxPerTick)
+	}
+}

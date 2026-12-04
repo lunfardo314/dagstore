@@ -10,7 +10,7 @@ import (
 )
 
 // SchemaVersion is stored in meta and bumped on any change of the schema below.
-const SchemaVersion = "3"
+const SchemaVersion = "4"
 
 // Transaction kinds (tx.kind).
 const (
@@ -38,20 +38,12 @@ const (
 	SourceImport = 3
 )
 
-// Chain kinds (chain.kind).
-const (
-	ChainOther      = 0
-	ChainSequencer  = 1
-	ChainDelegation = 2
-	ChainMine       = 3
-)
-
 // Names of the codes above, as the query API shows them.
 var (
 	KindNames      = []string{"plain", "sequencer", "branch", "mining"}
 	StateNames     = []string{"linked", "intake", "missing", "lost", "pruned"}
 	SourceNames    = []string{"push", "pull", "broad", "import"}
-	ChainKindNames = []string{"other", "sequencer", "delegation", "mine"}
+	ChainKindNames = []string{"other", "sequencer", "delegation", "mine", "foundry"}
 )
 
 // Name returns names[code], or "" for a NULL or unknown code.
@@ -71,6 +63,38 @@ func Code(names []string, name string) int {
 	}
 	return -1
 }
+
+// chainOutputSchema is the chain_output table: every chain output of the canonical history with the
+// values it carries, keyed so that one chain's outputs over a slot range are one range of the key,
+// in the chain's own time order (the height orders those of one slot).
+const chainOutputSchema = `
+CREATE TABLE chain_output (
+	chain            INTEGER NOT NULL,
+	slot             INTEGER NOT NULL,
+	tx               INTEGER NOT NULL,
+	idx              INTEGER NOT NULL,
+	kind             INTEGER NOT NULL,
+	tx_kind          INTEGER,
+	balance          INTEGER NOT NULL,
+	frozen           INTEGER NOT NULL,
+	height           INTEGER NOT NULL,
+	branch_height    INTEGER NOT NULL,
+	origin_slot      INTEGER NOT NULL,
+	inflation        INTEGER NOT NULL,
+	branch_bonus     INTEGER NOT NULL,
+	seq_name         TEXT,
+	seq_min_fee      INTEGER,
+	seq_asked_bonus  INTEGER,
+	seq_margin       INTEGER,
+	dlg_target       INTEGER,
+	dlg_master       INTEGER,
+	dlg_cut          INTEGER,
+	dlg_state        INTEGER,
+	dlg_frozen_epoch INTEGER,
+	PRIMARY KEY (chain, slot, height, tx, idx)
+) WITHOUT ROWID;
+CREATE INDEX chain_output_slot ON chain_output(slot);
+`
 
 // Every id is an integer rowid, so edges and indexes carry 8 bytes at most instead of 32-byte txids.
 // The edge and output tables are WITHOUT ROWID: their primary key is the row, so they hold no
@@ -143,11 +167,15 @@ CREATE TABLE account (
 	holder BLOB NOT NULL UNIQUE
 );
 
+-- chain: one row per chain ID seen, so that other tables refer to a chain by an integer; its kind
+-- as first seen (a chain's kind over time is in chain_output)
 CREATE TABLE chain (
 	id       INTEGER PRIMARY KEY,
 	chain_id BLOB NOT NULL UNIQUE,
 	kind     INTEGER NOT NULL
 );
+
+`+chainOutputSchema+`
 
 CREATE TABLE lock_kind (
 	id   INTEGER PRIMARY KEY,
@@ -166,12 +194,14 @@ CREATE TABLE branch (
 	fork           INTEGER,
 	sealed         INTEGER NOT NULL DEFAULT 0,
 	gaps           INTEGER NOT NULL DEFAULT 0,
-	walked         INTEGER NOT NULL DEFAULT 0
+	walked         INTEGER NOT NULL DEFAULT 0,
+	competitors    INTEGER NOT NULL DEFAULT 0 -- branches that lost to this canonical branch in its slot
 );
 CREATE INDEX branch_unsealed ON branch(slot) WHERE sealed = 0;
 CREATE INDEX branch_walked_unsealed ON branch(slot) WHERE sealed = 0 AND walked = 1;
 CREATE INDEX branch_unwalked ON branch(slot) WHERE walked = 0;
 CREATE INDEX branch_slot ON branch(slot);
+CREATE INDEX branch_predecessor ON branch(predecessor);
 CREATE UNIQUE INDEX branch_canonical ON branch(canonical_no) WHERE canonical_no IS NOT NULL;
 
 CREATE TABLE fork (

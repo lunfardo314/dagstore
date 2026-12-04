@@ -149,9 +149,8 @@ type forkRow struct {
 	tipTx       int64
 }
 
-// forks lists fork tips with their fork point and length, in a slot range of the tip, or over the
-// whole store when no range is given and min_length is at least 2 (real forks are few; length-1
-// forks, the branches that lost their slot, are about one per sequencer per slot).
+// forks lists the abandoned forks (lineages a real fork left) with their fork point and length, in a
+// slot range of the tip or over the whole store: they are few.
 func (s *Server) forks(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	minLength := 1
@@ -187,8 +186,6 @@ func (s *Server) forks(w http.ResponseWriter, r *http.Request) error {
 		}
 		where += ` AND tb.slot BETWEEN ? AND ?`
 		args = append(args, from, to)
-	} else if minLength < 2 {
-		return badRequest("give from_slot (and to_slot), or min_length of at least 2")
 	} else {
 		fromClause = `FROM fork f JOIN branch tb ON tb.tx = f.tip`
 	}
@@ -265,35 +262,6 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ret.Account = hex.EncodeToString(holder)
-	return writeJSON(w, ret)
-}
-
-// chain lists every output of a chain, each of which is one transition: sequencers, delegations,
-// the mine chain and any other chain.
-func (s *Server) chain(w http.ResponseWriter, r *http.Request) error {
-	b, err := decodeHex(r.PathValue("chainID"))
-	if err != nil {
-		return badRequest("bad chain ID: hex expected")
-	}
-	chainID, err := base.ChainIDFromBytes(b)
-	if err != nil {
-		return badRequest("bad chain ID: %v", err)
-	}
-	ctx, cancel := s.ctx(r)
-	defer cancel()
-	var id, kind int64
-	if err = s.db.QueryRowContext(ctx, `SELECT id, kind FROM chain WHERE chain_id = ?`, chainID[:]).Scan(&id, &kind); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return notFound("chain %s is not in the store", chainID.StringShort())
-		}
-		return err
-	}
-	ret, err := s.outputPage(r, ctx, `o.chain = ?`, id)
-	if err != nil {
-		return err
-	}
-	ret.Chain = chainID.StringHex()
-	ret.ChainKind = store.Name(store.ChainKindNames, sql.NullInt64{Int64: kind, Valid: true})
 	return writeJSON(w, ret)
 }
 

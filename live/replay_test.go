@@ -3,8 +3,10 @@ package live
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -303,6 +305,12 @@ func (r *replay) check() {
 			}
 		}
 	}
+	// chain outputs of the canonical history: the same rows, the same values
+	gotChain, wantChain := chainOutputsIn(t, db, lo, hi), chainOutputsIn(t, r.imported, lo, hi)
+	t.Logf("slots %d..%d: %d chain outputs, imported %d", lo, hi, len(gotChain), len(wantChain))
+	if !slices.Equal(gotChain, wantChain) {
+		t.Errorf("chain outputs in slots %d..%d differ from the importer's", lo, hi)
+	}
 	gotKept, wantKept := keptInSlots(t, db, lo, hi), keptInSlots(t, r.imported, lo, hi)
 	t.Logf("slots %d..%d: %d canonical branches, %d differ in confirmations; kept %d, imported %d", lo, hi, len(got), diff, gotKept, wantKept)
 	if gotKept != wantKept {
@@ -368,6 +376,29 @@ func confirmedPerBranch(t *testing.T, db *sql.DB, lo, hi uint32) map[string]int6
 		var cnt int64
 		must(t, rows.Scan(&id, &cnt))
 		ret[string(id)] = cnt
+	}
+	return ret
+}
+
+// chainOutputsIn lists the chain outputs of a slot range with their values, chain and transaction by
+// their IDs (row ids differ between databases), in key order.
+func chainOutputsIn(t *testing.T, db *sql.DB, lo, hi uint32) []string {
+	rows, err := db.Query(`SELECT hex(c.chain_id), co.slot, co.height, hex(x.txid), co.idx, co.kind, co.tx_kind, co.balance, co.frozen,
+		co.branch_height, co.origin_slot, co.inflation, co.branch_bonus, coalesce(co.seq_name, ''), coalesce(co.dlg_cut, -1), coalesce(co.dlg_state, -1)
+		FROM chain_output co JOIN chain c ON c.id = co.chain JOIN tx x ON x.id = co.tx
+		WHERE co.slot BETWEEN ? AND ? ORDER BY c.chain_id, co.slot, co.height, x.txid, co.idx`, lo, hi)
+	must(t, err)
+	defer rows.Close()
+	var ret []string
+	cols, _ := rows.Columns()
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		must(t, rows.Scan(ptrs...))
+		ret = append(ret, fmt.Sprint(vals...))
 	}
 	return ret
 }

@@ -3,6 +3,8 @@ package live
 import (
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/lunfardo314/dagstore/store"
 	"github.com/lunfardo314/proxima/ledger/base"
 )
@@ -55,5 +57,66 @@ func TestRetryLost(t *testing.T) {
 		if _, ok := n.pulls[id]; !ok {
 			t.Errorf("%s put back is not scheduled for a pull at start", id.StringShort())
 		}
+	}
+}
+
+// A start finding a feeder the store has not had puts the lost transactions back to pending; a
+// start with the same feeders does not.
+func TestRetryLostOnNewFeeders(t *testing.T) {
+	n := newForkNode(t, "newfeeders").n
+	must(t, n.tx.Commit())
+	lost := func() (c int64) {
+		must(t, n.db.QueryRow(`SELECT count(*) FROM tx WHERE state = ?`, store.StateLost).Scan(&c))
+		return
+	}
+	addLost := func(name string, slot uint32) {
+		_, err := n.db.Exec(`INSERT INTO tx(txid, slot, tick, state) VALUES (?, ?, 0, ?)`, forkTxID(name), slot, store.StateLost)
+		must(t, err)
+	}
+	n.feeders = []*feeder{{id: peer.ID("a")}, {id: peer.ID("b")}}
+	addLost("Z120", 120)
+	must(t, n.retryLostOnNewFeeders()) // the first start with a feeder list: retried
+	if lost() != 0 {
+		t.Fatalf("first start: %d still lost", lost())
+	}
+	addLost("Z121", 121)
+	must(t, n.retryLostOnNewFeeders()) // same feeders: left lost
+	if lost() != 1 {
+		t.Errorf("same feeders: %d lost, want 1", lost())
+	}
+	n.feeders = append(n.feeders, &feeder{id: peer.ID("c")})
+	must(t, n.retryLostOnNewFeeders()) // a new feeder: retried
+	if lost() != 0 {
+		t.Errorf("new feeder: %d still lost", lost())
+	}
+}
+
+// A branch sealed with a gap gets its gaps counted again when the missing transaction arrives and
+// the walk resumes: with nothing else missing it is sealed without gaps.
+func TestSealedGapFilled(t *testing.T) {
+	f := newForkNode(t, "gapfilled")
+	n := f.n
+	f.follow(t, "A300")
+	f.walkAll(t)
+	// X120 was lost: A120 waited on it and was sealed with one gap
+	x, b := f.ids["X120"], f.ids["A120"]
+	_, err := n.exec(`UPDATE tx SET state = ?, confirming_branch = NULL WHERE id = ?`, store.StateLost, x)
+	must(t, err)
+	_, err = n.exec(`INSERT INTO waiting(tx, branch) VALUES (?, ?)`, x, b)
+	must(t, err)
+	_, err = n.exec(`UPDATE branch SET gaps = 1 WHERE tx = ?`, b)
+	must(t, err)
+	// found by a retry: stored and linked, then the waiting walk resumes
+	_, err = n.exec(`UPDATE tx SET state = ? WHERE id = ?`, store.StateLinked, x)
+	must(t, err)
+	must(t, n.resumeWaiting(x))
+	var gaps int
+	var sealed bool
+	must(t, n.queryRow(`SELECT gaps, sealed FROM branch WHERE tx = ?`, b).Scan(&gaps, &sealed))
+	if gaps != 0 || !sealed {
+		t.Errorf("after the gap was filled: sealed %v, gaps %d; want sealed, 0", sealed, gaps)
+	}
+	if got := f.confirmedBy(t, "X120"); got != "A120" {
+		t.Errorf("X120 confirmed by %q, want A120", got)
 	}
 }

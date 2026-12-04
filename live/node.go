@@ -292,6 +292,9 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 func (n *Node) Run(ctx context.Context) error {
 	n.peers.Run()
 	defer n.peers.Stop()
+	if err := n.retryLostOnNewFeeders(); err != nil {
+		return err
+	}
 	if err := n.begin(); err != nil {
 		return err
 	}

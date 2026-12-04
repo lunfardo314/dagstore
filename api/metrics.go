@@ -187,8 +187,8 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	gauge(mBranches, float64(b.Sealed), "sealed")
 	gauge(mBranches, float64(b.SealedCanonical), "sealed_canonical")
 	gauge(mBranches, float64(b.WithGaps), "with_gaps")
-	gauge(mForks, float64(snap.Forks.Length1), "1")
-	gauge(mForks, float64(snap.Forks.Longer), "longer")
+	gauge(mForks, float64(snap.Forks.Abandoned), "abandoned")
+	gauge(mBranches, float64(b.Competitors), "competitors")
 	gauge(mMissing, float64(snap.Missing.Pending), "pending")
 	gauge(mMissing, float64(snap.Missing.Lost), "lost")
 	d := snap.Database

@@ -113,7 +113,7 @@ type branchInfo struct {
 	canonicalNo int64 // 0 if not canonical
 	gaps        int
 	sealed      bool
-	fork        int64
+	competitors int // branches that lost to this canonical branch in its slot
 }
 
 type importer struct {
@@ -144,13 +144,13 @@ type importer struct {
 }
 
 type stats struct {
-	stored, storedBytes                 int64
-	kept, keptBytes, confirmed          int64
-	missing, pruned                     int64
-	inputs, endorsements, outputs       int64
-	sigFailed, parseFailed, idMismatch  int64
-	unknownLock, outputDecodeFailed     int64
-	forks, longForks, branchesNoLineage int
+	stored, storedBytes                int64
+	kept, keptBytes, confirmed         int64
+	missing, pruned                    int64
+	inputs, endorsements, outputs      int64
+	sigFailed, parseFailed, idMismatch int64
+	unknownLock, outputDecodeFailed    int64
+	losingBranches                     int
 }
 
 // scan reads every key and value of the txstore once: counts, raw size and the branches per slot.
@@ -190,7 +190,7 @@ func (im *importer) scan() {
 }
 
 // buildBranchTable picks the canonical tip, numbers the canonical lineage from its oldest branch
-// present (the starting branch) and records every other branch in a fork.
+// present (the starting branch); the other branches of each slot are only counted.
 func (im *importer) buildBranchTable(depth uint32) {
 	var newest *branchInfo
 	for s := im.maxSlot; s >= im.minSlot && newest == nil; s-- {
@@ -224,40 +224,16 @@ func (im *importer) buildBranchTable(depth uint32) {
 	log.Printf("canonical lineage: %d branches, slots %d..%d (tip %s, newest branch at %d); predecessor of the starting branch %s not stored",
 		len(lineage), im.startSlot, tip.txid.Slot(), tip.txid.StringShort(), newest.txid.Slot(), start.predecessor.StringShort())
 
-	// Forks: every non-canonical branch tip at or after the starting slot, traced back to its fork point.
-	im.isPredecessor = make(map[base.TransactionID]bool)
-	for _, b := range im.branches {
-		im.isPredecessor[b.predecessor] = true
-	}
-	var forkID int64
-	for _, b := range im.branches {
-		if b.canonicalNo != 0 || im.isPredecessor[b.txid] || b.txid.Slot() < im.startSlot || b.txid.Slot() > tip.txid.Slot() {
-			continue
-		}
-		forkID++
-		length, cur := 0, b
-		for cur != nil && cur.canonicalNo == 0 {
-			if cur.fork == 0 {
-				cur.fork = forkID
+	// Only the canonical history is kept: the other branches of each slot are counted on its
+	// canonical branch, not stored.
+	for _, b := range lineage {
+		for _, id := range im.branchesBySlot[b.txid.Slot()] {
+			if id != b.txid && im.branches[id] != nil {
+				b.competitors++
+				im.stats.losingBranches++
 			}
-			length++
-			cur = im.branches[cur.predecessor]
 		}
-		im.stats.forks++
-		if length > 1 {
-			im.stats.longForks++
-		}
-		if cur == nil {
-			im.stats.branchesNoLineage++
-		}
-		b.fork = forkID // mark the tip for writeForks
-	}
-
-	for _, b := range im.branches {
-		s := b.txid.Slot()
-		if s >= im.startSlot && s <= tip.txid.Slot() && (b.canonicalNo != 0 || b.fork != 0) {
-			im.order = append(im.order, b)
-		}
+		im.order = append(im.order, b)
 	}
 	sort.Slice(im.order, func(i, j int) bool {
 		si, sj := im.order[i].txid.Slot(), im.order[j].txid.Slot()
@@ -441,12 +417,12 @@ func (im *importer) insert(n *node, tx *transaction.Transaction, canonical bool,
 		return true
 	})
 	tx.ForEachProducedOutput(func(i byte, o *ledger.Output, oid base.OutputID) bool {
-		im.output(n.id, i, o, oid)
+		im.output(n.id, i, o, oid, store.TxKind(tx))
 		return true
 	})
 }
 
-func (im *importer) output(txRow int64, i byte, o *ledger.Output, oid base.OutputID) {
+func (im *importer) output(txRow int64, i byte, o *ledger.Output, oid base.OutputID, txKind int) {
 	im.stats.outputs++
 	f := store.OutputFactsOf(o, oid)
 	var lockKind, account, chain any
@@ -462,6 +438,13 @@ func (im *importer) output(txRow int64, i byte, o *ledger.Output, oid base.Outpu
 		chain = im.chainRow(*f.ChainID, f.ChainKind)
 	}
 	im.exec("output", txRow, i, int64(o.TokenBalance()), lockKind, account, chain)
+	if f.Chain != nil {
+		var target, master any
+		if f.Chain.Dlg != nil {
+			target, master = im.chainRow(f.Chain.Dlg.Target, store.ChainSequencer), im.accountRow(f.Chain.Dlg.Master)
+		}
+		im.exec("chain_output", store.ChainOutputArgs(chain.(int64), oid, txRow, txKind, *f.Chain, target, master)...)
+	}
 }
 
 func (im *importer) accountRow(holder []byte) int64 {
@@ -498,38 +481,12 @@ func (im *importer) lockKindRow(name string) int64 {
 func (im *importer) finish() {
 	im.begin()
 	for _, b := range im.order {
-		var pred, canon, fork any
+		var pred any
 		if p, ok := im.ids[b.predecessor]; ok {
 			pred = p.id
 		}
-		if b.canonicalNo != 0 {
-			canon = b.canonicalNo
-		} else {
-			fork = b.fork
-		}
 		im.exec("branch", im.ids[b.txid].id, b.txid.Slot(), im.chains[b.sequencer], pred,
-			int64(b.stem.TotalCoverage), int64(b.stem.TotalSupply), int64(b.stem.SlotInflation), canon, fork, boolInt(b.sealed), b.gaps)
-	}
-	for _, b := range im.order {
-		if b.canonicalNo != 0 {
-			continue
-		}
-		// fork rows, one per tip: a tip is a branch that is no other stored branch's predecessor
-		length, cur, sealedTip := 0, b, any(nil)
-		for cur != nil && cur.canonicalNo == 0 {
-			if sealedTip == nil && cur.sealed {
-				sealedTip = im.ids[cur.txid].id
-			}
-			length++
-			cur = im.branches[cur.predecessor]
-		}
-		var point any
-		if cur != nil {
-			point = im.ids[cur.txid].id
-		}
-		if b.fork != 0 && !im.isPredecessor[b.txid] {
-			im.exec("fork", b.fork, im.ids[b.txid].id, point, length, sealedTip)
-		}
+			int64(b.stem.TotalCoverage), int64(b.stem.TotalSupply), int64(b.stem.SlotInflation), b.canonicalNo, boolInt(b.sealed), b.gaps, b.competitors)
 	}
 	libHash := ledger.L(0).LibraryHash()
 	for k, v := range map[string]any{
@@ -545,21 +502,21 @@ func (im *importer) finish() {
 var statements = map[string]string{
 	"tx": `INSERT INTO tx(id, txid, slot, tick, kind, sequencer, baseline, size, state, confirming_branch, sig_checked, parsed, source)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-	"placeholder": `INSERT INTO tx(id, txid, slot, tick, state) VALUES (?,?,?,?,?)`,
-	"confirm":     `UPDATE tx SET confirming_branch = ? WHERE id = ?`,
-	"tx_bytes":    `INSERT INTO tx_bytes(id, bytes, dict) VALUES (?,?,?)`,
-	"input":       `INSERT INTO input(tx, idx, producer, out_idx) VALUES (?,?,?,?)`,
-	"endorsement": `INSERT INTO endorsement(tx, idx, endorsed) VALUES (?,?,?)`,
-	"output":      `INSERT INTO output(tx, idx, amount, lock_kind, account, chain) VALUES (?,?,?,?,?,?)`,
-	"account":     `INSERT INTO account(id, holder) VALUES (?,?)`,
-	"chain":       `INSERT INTO chain(id, chain_id, kind) VALUES (?,?,?)`,
-	"lock_kind":   `INSERT INTO lock_kind(id, name) VALUES (?,?)`,
-	"missing":     `INSERT INTO missing(tx) VALUES (?)`,
+	"placeholder":  `INSERT INTO tx(id, txid, slot, tick, state) VALUES (?,?,?,?,?)`,
+	"confirm":      `UPDATE tx SET confirming_branch = ? WHERE id = ?`,
+	"tx_bytes":     `INSERT INTO tx_bytes(id, bytes, dict) VALUES (?,?,?)`,
+	"input":        `INSERT INTO input(tx, idx, producer, out_idx) VALUES (?,?,?,?)`,
+	"endorsement":  `INSERT INTO endorsement(tx, idx, endorsed) VALUES (?,?,?)`,
+	"output":       `INSERT INTO output(tx, idx, amount, lock_kind, account, chain) VALUES (?,?,?,?,?,?)`,
+	"account":      `INSERT INTO account(id, holder) VALUES (?,?)`,
+	"chain":        `INSERT INTO chain(id, chain_id, kind) VALUES (?,?,?)`,
+	"chain_output": store.ChainOutputInsert,
+	"lock_kind":    `INSERT INTO lock_kind(id, name) VALUES (?,?)`,
+	"missing":      `INSERT INTO missing(tx) VALUES (?)`,
 	// every branch of the table is walked here: walked = 1, as the live walk leaves it
-	"branch": `INSERT INTO branch(tx, slot, sequencer, predecessor, total_coverage, total_supply, slot_inflation, canonical_no, fork, sealed, gaps, walked)
+	"branch": `INSERT INTO branch(tx, slot, sequencer, predecessor, total_coverage, total_supply, slot_inflation, canonical_no, sealed, gaps, competitors, walked)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`,
 	"waiting": `INSERT OR IGNORE INTO waiting(tx, branch) VALUES (?,?)`,
-	"fork":    `INSERT INTO fork(id, tip, fork_point, length, sealed_tip) VALUES (?,?,?,?,?)`,
 	"meta":    `INSERT INTO meta(key, value) VALUES (?,?)`,
 }
 
@@ -645,7 +602,7 @@ func (im *importer) report(outPath string, walkTime time.Duration) {
 		st.stored, st.storedBytes, float64(st.storedBytes)/float64(max(st.stored, 1)), im.minSlot, im.maxSlot)
 	fmt.Printf("walked range: slots %d..%d (%d slots), %d branches (%d canonical sealed, %d sealed in all)\n",
 		im.startSlot, im.canonicalTip.Slot(), im.canonicalTip.Slot()-im.startSlot+1, len(im.order), sealedCanon, sealed)
-	fmt.Printf("forks: %d (longer than 1: %d, not reaching the canonical lineage: %d)\n", st.forks, st.longForks, st.branchesNoLineage)
+	fmt.Printf("losing branches: %d, counted on the canonical branch of their slot, not stored\n", st.losingBranches)
 	fmt.Printf("kept: %d (%d confirmed), %d raw bytes (%.0f B avg); orphans in the txstore: %d of %d (%.1f%%; includes slots outside the walked range)\n",
 		st.kept, st.confirmed, st.keptBytes, float64(st.keptBytes)/float64(max(st.kept, 1)),
 		st.stored-keptInStore, st.stored, 100*float64(st.stored-keptInStore)/float64(max(st.stored, 1)))

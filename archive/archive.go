@@ -141,7 +141,8 @@ func CheckSealed(db *sql.DB, from, to uint32) error {
 		return fmt.Errorf("slot range %d..%d is empty", from, to)
 	}
 	var unsealed, pending int64
-	if err := db.QueryRow(`SELECT count(*) FROM branch WHERE slot BETWEEN ? AND ? AND sealed = 0`, from, to).Scan(&unsealed); err != nil {
+	// canonical branches: only they are sealed, losing ones are purged instead
+	if err := db.QueryRow(`SELECT count(*) FROM branch WHERE slot BETWEEN ? AND ? AND sealed = 0 AND canonical_no IS NOT NULL`, from, to).Scan(&unsealed); err != nil {
 		return err
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM tx WHERE txid >= ? AND txid < ? AND state = ?`, slotKey(from), slotKey(to+1), store.StateMissing).

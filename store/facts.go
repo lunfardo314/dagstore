@@ -60,6 +60,7 @@ type OutputFacts struct {
 	Account   []byte // the first non-empty index value, nil if none
 	ChainID   *base.ChainID
 	ChainKind int
+	Chain     *ChainFacts // a chain output's values, for its chain_output row
 }
 
 func OutputFactsOf(o *ledger.Output, oid base.OutputID) (ret OutputFacts) {
@@ -72,22 +73,8 @@ func OutputFactsOf(o *ledger.Output, oid base.OutputID) (ret OutputFacts) {
 			break
 		}
 	}
-	if cc := o.ChainConstraint(); cc != nil {
-		id := cc.ChainID
-		if cc.IsOrigin() {
-			id = base.MakeOriginChainID(oid)
-		}
-		ret.ChainID = &id
-		switch {
-		case id == base.MineChainID:
-			ret.ChainKind = ChainMine
-		case o.IsSequencerOutput():
-			ret.ChainKind = ChainSequencer
-		case o.DelegationLock() != nil:
-			ret.ChainKind = ChainDelegation
-		default:
-			ret.ChainKind = ChainOther
-		}
+	if cf, ok := ChainFactsOf(o, oid); ok {
+		ret.ChainID, ret.ChainKind, ret.Chain = &cf.ChainID, cf.Kind, &cf
 	}
 	return
 }

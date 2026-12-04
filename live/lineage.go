@@ -594,6 +594,11 @@ func (n *Node) unconfirm(b int64) error {
 		if k, _ := res.RowsAffected(); k == 0 {
 			continue
 		}
+		// no longer canonical history: its chain outputs leave chain_output
+		if _, err = n.exec(`DELETE FROM chain_output WHERE (chain, slot) IN (SELECT o.chain, t.slot FROM output o JOIN tx t ON t.id = o.tx
+			WHERE o.tx = ?1 AND o.chain IS NOT NULL) AND tx = ?1`, id); err != nil {
+			return err
+		}
 		deps, err := n.deps(id)
 		if err != nil {
 			return err

@@ -344,13 +344,13 @@ function renderStats(s) {
   $("tiles").dataset.db = `<div class="tile"><div class="k">${label("Database", "The SQLite file holding the history, and the disk space left beside it.")}</div>` +
     `<div class="v">${bytes(d.file_bytes)}</div><div class="n">${bytes(d.disk_free_bytes)} free on disk</div></div>`;
   rows("branches", [
-    ["Branches stored", "Every branch known: canonical ones, those that lost their slot, and those no node committed.", num(b.total)],
+    ["Branches stored", "The canonical lineage, the branches of abandoned forks, and, until the orphan purge passes their slot, the other branches listed or pushed.", num(b.total)],
     ["Canonical", "Branches on the canonical lineage, numbered from the starting branch.", num(b.canonical)],
-    ["Sealed", "Branches whose whole past cone is stored and checked, canonical or not.", `${num(b.sealed)} ${dim(`(${pct(b.sealed, b.total)}; ${num(b.sealed_canonical)} canonical)`)}`],
+    ["Sealed", "Canonical branches whose whole past cone is stored and checked.", `${num(b.sealed)} ${dim(`(${pct(b.sealed, b.total)}; ${num(b.sealed_canonical)} canonical)`)}`],
     ["Sealed with gaps", "Sealed with some transaction of their cone declared lost.", num(b.with_gaps), b.with_gaps ? "warn" : ""],
-    ["Forks of length 1", "A non-canonical branch whose predecessor is canonical: a branch that lost its slot, about one per sequencer per slot.", num(f.length_1)],
-    ["Forks longer than 1", "Two or more non-canonical branches in a row: competing lineages; a long one is a real fork.",
-      `<a href="/forks?min_length=2">${num(f.longer)}</a> ${dim(`(longest ${num(f.max_length)})`)}`],
+    ["Competing branches", "Branches that lost their slot to a canonical branch: counted on it, not kept, since only the canonical history is stored.", num(b.competitors)],
+    ["Abandoned forks", "Stretches of lineage this store had numbered as canonical, left behind when the network forked below its canonical tip; kept as they were.",
+      `<a href="/forks">${num(f.abandoned)}</a>` + (f.abandoned ? " " + dim(`(longest ${num(f.max_length)})`) : "")],
   ]);
   const kinds = Object.entries(t.by_kind).sort((x, y) => y[1].count - x[1].count);
   const kindTip = {sequencer: "Milestones of the sequencers' chains.", branch: "Branch transactions: one sequencer's milestone closing a slot.",

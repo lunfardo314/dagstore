@@ -55,6 +55,7 @@
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 13px 15px 10px; min-width: 0; }
   .card.wide { grid-column: 1 / -1; }
   .card table { width: 100%; border-collapse: collapse; }
+  .scroll { overflow-y: auto; }
   .card th, .card td { padding: 6px 0; vertical-align: top; text-align: left; border-bottom: 1px solid var(--line); }
   .card tr:last-child th, .card tr:last-child td { border-bottom: none; }
   .card th { color: var(--ink-dim); font-weight: 500; padding-right: 14px; white-space: nowrap; width: 1%; }
@@ -110,7 +111,7 @@
       <div class="sub" id="mode">loading…</div>
     </div>
     <nav>
-      <input id="q" placeholder="txid, slot-tick-hash or slot number" aria-label="Find a transaction or slot">
+      <input id="q" placeholder="txid, slot-tick-hash, chain ID or slot number" aria-label="Find a transaction, chain or slot">
       <div class="links"><a href="/dag_explorer">DAG explorer</a><a href="/status">/status</a><a href="/stats">/stats</a><a href="/metrics">/metrics</a></div>
     </nav>
   </header>
@@ -121,7 +122,7 @@
   <div class="grid">
     <section class="card"><h2>Sync progress</h2><table id="sync"></table></section>
     <section class="card"><h2>Where the store stands</h2><table id="where"></table></section>
-    <section class="card"><h2>Feeders and replicas</h2><table id="feeders"></table></section>
+    <section class="card"><h2>Feeders and replicas</h2><div class="scroll" id="feeders-box"><table id="feeders"></table></div></section>
     <section class="card"><h2>Intake and pulls</h2><table id="intake"></table></section>
     <section class="card"><h2>Gaps</h2><table id="gaps"></table></section>
     <section class="card"><h2>Branches and forks</h2><table id="branches"></table></section>
@@ -161,6 +162,7 @@ const line2 = s => `<span class="line2">${s}</span>`;
 const txLink = (txid, short) => `<a class="mono" href="/tx/${esc(txid)}">${esc(short || txid.slice(0, 16) + "…")}</a>`;
 const label = (text, tip) => tip ? `<span class="tip" tabindex="0" data-tip="${esc(tip)}">${esc(text)}</span>` : esc(text);
 // rows renders a two-column table: [label, tooltip, value, class]
+const peerName = f => f.name ? esc(f.name) : `…${f.peer.slice(-8)}`;
 const rows = (el, list) => { $(el).innerHTML = list.map(([k, tip, v, cls]) =>
   `<tr><th>${label(k, tip)}</th><td class="${cls || ""}">${v}</td></tr>`).join(""); };
 const bar = f => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, 100 * f)).toFixed(1)}%"></i></div>`;
@@ -291,19 +293,22 @@ function renderStatus(st) {
     ["Feeders alive", "Nodes or dagstores declared as feeders: each pushes every transaction it takes in, and answers this store's pulls and branch-list requests.",
       `${lv.feeders_alive} of ${lv.feeders}`, lv.feeders_alive ? "ok" : "bad"],
     ...(lv.feeder_list || []).map(f => [
-      `…${f.peer.slice(-8)}`, `Feeder ${f.peer}: its latest LRB answer and age, the oldest slot its transaction store holds, its purge floor if it deletes old history, and the counters since this store started.`,
+      peerName(f), `Feeder ${f.peer}: its latest LRB answer and age, the oldest slot its transaction store holds, its purge floor if it deletes old history, and the counters since this store started.`,
       `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>` +
       (f.lrb_slot ? `, LRB ${num(f.lrb_slot)} ${dim(`(${esc(f.lrb_age)} ago)`)}` : dim(", no LRB yet")) +
       line2(`txstore from slot ${f.oldest_slot ? num(f.oldest_slot) : "—"}` + (f.purge_floor ? `, purge floor ${num(f.purge_floor)}` : "") +
         `; ${num(f.pushes)} pushed, ${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts`)]),
     ...((lv.replicas || []).length ? [["Replicas", "Dagstores this one feeds (peering.dagstores): they get every transaction it stores and build their own copy of the history.",
       `${num(lv.to_replicas)} transactions passed on`]].concat(lv.replicas.map(f => [
-      `…${f.peer.slice(-8)}`, `Replica ${f.peer}.`, `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>`])) :
+      peerName(f), `Replica ${f.peer}.`, `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>`])) :
       [["Replicas", "Dagstores this one feeds (peering.dagstores). None is declared.", dim("none declared")]]),
     ...((lv.other_dagstores || []).length ? [["Other dagstores", "Dagstores among the peers that are not feeders, known by their heartbeat: asked for what the feeders lack.", dim("asked after the feeders")]]
       .concat(lv.other_dagstores.map(f => [`…${f.peer.slice(-8)}`, `Dagstore ${f.peer}.`,
         `${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts`])) : []),
   ] : [["Feeders", "This process serves the database read-only: no feeders, no live sync.", dim("none: read-only")]]);
+  // the box shows the summary row and four feeders, the rest scrolled to
+  const fr = $("feeders").rows;
+  $("feeders-box").style.maxHeight = fr.length > 5 ? [...fr].slice(0, 5).reduce((h, r) => h + r.offsetHeight, 0) + "px" : "";
 
   const rate = k => {
     if (!lv || !prevLive) return "—";
@@ -385,10 +390,9 @@ function renderStats(s) {
       (d.archive_segments || []).length ? d.archive_segments.map(g => `<span class="mono">${esc(g.file)}</span> ${dim(`slots ${num(g.from_slot)} … ${num(g.to_slot)}`)}`).join("<br>") : dim("none: nothing pruned")],
   ]);
   const max = Math.max(...d.tables.map(x => x.bytes), 1);
-  $("tables").innerHTML = d.tables.filter(x => x.bytes >= 1e6).map(x =>
+  $("tables").innerHTML = d.tables.map(x =>
     `<tr><th class="mono">${esc(x.name)}</th><td class="n tbar"><span class="fill" style="width:${(100 * x.bytes / max).toFixed(1)}%"></span>` +
-    `<span class="txt">${bytes(x.bytes)}</span></td><td class="n dim">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("") +
-    `<tr><td colspan="3" class="note">tables and indexes under 1 MB not shown</td></tr>`;
+    `<span class="txt">${bytes(x.bytes)}</span></td><td class="n dim">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("");
   const h = (text, tipText) => `<th>${label(text, tipText)}</th>`;
   $("libs").innerHTML = "<thead><tr>" +
     h("Upgrade", "Index of the ledger library: 0 is genesis, each later one an upgrade activated at a slot.") +
@@ -441,6 +445,8 @@ $("q").addEventListener("keydown", e => {
   if (e.key !== "Enter") return;
   const v = e.target.value.trim();
   if (/^\d+$/.test(v)) location.href = "/slot/" + v;
+  // a chain ID is 24 bytes, 48 hex digits; a txid is longer
+  else if (/^[0-9a-fA-F]{48}$/.test(v)) location.href = "/chain/" + v;
   else if (v) location.href = "/tx/" + encodeURIComponent(v);
 });
 refresh();

@@ -343,7 +343,7 @@ func (n *Node) updateInfo() {
 		Intake:            len(n.in),
 	}
 	status := func(fd *feeder) api.FeederStatus {
-		fs := api.FeederStatus{Peer: fd.id.String(), Alive: n.peers.IsAlive(fd.id), OldestSlot: fd.oldest, PurgeFloor: fd.floor,
+		fs := api.FeederStatus{Peer: fd.id.String(), Name: fd.name, Alive: n.peers.IsAlive(fd.id), OldestSlot: fd.oldest, PurgeFloor: fd.floor,
 			Pushes: fd.pushes.Load(), PulledIn: fd.pulledIn.Load(), PullsSent: fd.pullsSent.Load(), Timeouts: fd.timeouts.Load()}
 		if fd.lrb != nil {
 			fs.LRBSlot = fd.lrb.Slot()
@@ -361,8 +361,8 @@ func (n *Node) updateInfo() {
 	for _, fd := range n.others {
 		info.OtherDAGStores = append(info.OtherDAGStores, status(fd))
 	}
-	for _, id := range n.replicas {
-		info.Replicas = append(info.Replicas, api.FeederStatus{Peer: id.String(), Alive: n.alive(id)})
+	for i, id := range n.replicas {
+		info.Replicas = append(info.Replicas, api.FeederStatus{Peer: id.String(), Name: n.replicaNames[i], Alive: n.alive(id)})
 	}
 	info.ToReplicas = cntToReplicas.Load()
 	if n.lrb != nil {

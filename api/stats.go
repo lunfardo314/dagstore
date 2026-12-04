@@ -85,6 +85,7 @@ type LiveStatus struct {
 // FeederStatus is one feeder as the live process sees it.
 type FeederStatus struct {
 	Peer       string `json:"peer"`
+	Name       string `json:"name,omitempty"` // as in peering.peers
 	Alive      bool   `json:"alive"`
 	LRBSlot    uint32 `json:"lrb_slot,omitempty"`
 	LRBAge     string `json:"lrb_age,omitempty"`

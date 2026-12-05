@@ -340,6 +340,8 @@ func (n *Node) updateInfo() {
 		Confirmed:         cntConfirmed.Load(),
 		SealedSlotsPerMin: n.rep.sealedRate,
 		TipSlotsPerMin:    n.rep.tipRate,
+		SealedBrPerMin:    n.rep.sealedBrRate,
+		ConfirmedPerMin:   n.rep.confirmedRate,
 		Intake:            len(n.in),
 	}
 	status := func(fd *feeder) api.FeederStatus {

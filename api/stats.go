@@ -80,6 +80,8 @@ type LiveStatus struct {
 	// estimates until it has measured its own
 	SealedSlotsPerMin float64 `json:"sealed_slots_per_min,omitempty"`
 	TipSlotsPerMin    float64 `json:"tip_slots_per_min,omitempty"`
+	SealedBrPerMin    float64 `json:"sealed_branches_per_min,omitempty"`
+	ConfirmedPerMin   float64 `json:"confirmed_per_min,omitempty"`
 }
 
 // FeederStatus is one feeder as the live process sees it.

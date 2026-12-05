@@ -29,6 +29,7 @@ type reporter struct {
 	pushed, pulled, linked, stored, sealedBr, confirmedTx int64
 	sealed, tip                                           uint32
 	sealedRate, tipRate                                   float64 // slots a minute, smoothed
+	sealedBrRate, confirmedRate                           float64 // branches and transactions a minute, smoothed
 	phase                                                 string
 	inSync, walkerAtTip                                   bool
 	alive                                                 map[peer.ID]bool
@@ -84,7 +85,7 @@ func (n *Node) report() {
 		}
 		return fmt.Sprintf("%.0f", float64(cur-prev)/dt*60)
 	}
-	smooth := func(rate *float64, cur, prev uint32) {
+	smooth := func(rate *float64, cur, prev int64) {
 		if r.at.IsZero() || dt <= 0 || cur < prev || prev == 0 {
 			return
 		}
@@ -95,8 +96,10 @@ func (n *Node) report() {
 			*rate = 0.95**rate + 0.05*inst
 		}
 	}
-	smooth(&r.sealedRate, sealed, r.sealed)
-	smooth(&r.tipRate, tip, r.tip)
+	smooth(&r.sealedRate, int64(sealed), int64(r.sealed))
+	smooth(&r.tipRate, int64(tip), int64(r.tip))
+	smooth(&r.sealedBrRate, s.SealedBranches, r.sealedBr)
+	smooth(&r.confirmedRate, s.Confirmed, r.confirmedTx)
 	attrs := []any{"phase", phase}
 	if tip > 0 {
 		attrs = append(attrs, "sealed", sealed, "walker", n.walkedSlot, "canonical_tip", tip)

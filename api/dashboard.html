@@ -230,7 +230,9 @@ function renderStatus(st) {
   const vFetch = perMin("fetch"), vWalker = perMin("walker");
   const vSealed = perMin("sealed") ?? (lv && lv.sealed_slots_per_min ? lv.sealed_slots_per_min : null);
   const vTip = perMin("tip") ?? (lv && lv.tip_slots_per_min ? lv.tip_slots_per_min : null);
-  const vLinked = perMin("linked"), vPulled = perMin("pulled"), vSealedBr = perMin("sealedBr"), vConfirmed = perMin("confirmed");
+  const vLinked = perMin("linked"), vPulled = perMin("pulled");
+  const vSealedBr = perMin("sealedBr") ?? (lv && lv.sealed_branches_per_min ? lv.sealed_branches_per_min : null);
+  const vConfirmed = perMin("confirmed") ?? (lv && lv.confirmed_per_min ? lv.confirmed_per_min : null);
   const perMinText = (v, unit) => v == null ? `${unit}: measuring…` : `${num(Math.round(v))} ${unit}/min`;
   const span = (a, b) => a != null && b != null && b > a;
 

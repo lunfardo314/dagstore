@@ -110,6 +110,7 @@ type branchInfo struct {
 	predecessor base.TransactionID
 	sequencer   base.ChainID
 	stem        *ledger.StemLock
+	facts       store.BranchFacts
 	canonicalNo int64 // 0 if not canonical
 	gaps        int
 	sealed      bool
@@ -179,12 +180,13 @@ func (im *importer) scan() {
 			if tx == nil {
 				continue
 			}
-			stem, seqID, ok := branchData(tx)
+			facts, seqID, ok := branchData(tx)
 			if !ok {
 				im.stats.parseFailed++
 				continue
 			}
-			im.branches[id] = &branchInfo{txid: id, predecessor: stem.PredecessorOutputID.TransactionID(), sequencer: seqID, stem: stem}
+			stem := facts.Stem
+			im.branches[id] = &branchInfo{txid: id, predecessor: stem.PredecessorOutputID.TransactionID(), sequencer: seqID, stem: stem, facts: facts}
 		}
 	}
 }
@@ -485,8 +487,8 @@ func (im *importer) finish() {
 		if p, ok := im.ids[b.predecessor]; ok {
 			pred = p.id
 		}
-		im.exec("branch", im.ids[b.txid].id, b.txid.Slot(), im.chains[b.sequencer], pred,
-			int64(b.stem.TotalCoverage), int64(b.stem.TotalSupply), int64(b.stem.SlotInflation), b.canonicalNo, boolInt(b.sealed), b.gaps, b.competitors)
+		args := append([]any{im.ids[b.txid].id, b.txid.Slot(), im.chains[b.sequencer], pred}, b.facts.Args()...)
+		im.exec("branch", append(args, b.canonicalNo, boolInt(b.sealed), b.gaps, b.competitors)...)
 	}
 	libHash := ledger.L(0).LibraryHash()
 	for k, v := range map[string]any{
@@ -514,8 +516,8 @@ var statements = map[string]string{
 	"lock_kind":    `INSERT INTO lock_kind(id, name) VALUES (?,?)`,
 	"missing":      `INSERT INTO missing(tx) VALUES (?)`,
 	// every branch of the table is walked here: walked = 1, as the live walk leaves it
-	"branch": `INSERT INTO branch(tx, slot, sequencer, predecessor, total_coverage, total_supply, slot_inflation, canonical_no, sealed, gaps, competitors, walked)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,1)`,
+	"branch": `INSERT INTO branch(tx, slot, sequencer, predecessor, ` + store.BranchColumns + `, canonical_no, sealed, gaps, competitors, walked)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
 	"waiting": `INSERT OR IGNORE INTO waiting(tx, branch) VALUES (?,?)`,
 	"meta":    `INSERT INTO meta(key, value) VALUES (?,?)`,
 }
@@ -545,11 +547,11 @@ func (im *importer) exec(stmt string, args ...any) {
 	}
 }
 
-// branchData reads the stem lock and the sequencer ID of a branch transaction.
-func branchData(tx *transaction.Transaction) (stem *ledger.StemLock, seqID base.ChainID, ok bool) {
-	stem = store.Stem(tx)
+// branchData reads the stem's values and the sequencer ID of a branch transaction.
+func branchData(tx *transaction.Transaction) (facts store.BranchFacts, seqID base.ChainID, ok bool) {
+	facts, okStem := store.BranchFactsOf(tx)
 	seqID, okSeq := store.SequencerID(tx)
-	return stem, seqID, stem != nil && okSeq
+	return facts, seqID, okStem && okSeq
 }
 
 // loadLibraries initialises the ledger libraries from the node's state database and returns every

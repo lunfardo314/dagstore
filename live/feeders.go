@@ -27,6 +27,34 @@ type feeder struct {
 	// timeout per pull on a feeder that has gone away but which peering still counts alive
 	silentPulls atomic.Int64
 	pausedUntil time.Time
+	// holes are slot ranges its txstore lacks, found by the branch-list fetch: pulls skip it there
+	// instead of waiting out a timeout per transaction
+	holes []slotRange
+}
+
+type slotRange struct{ From, To uint32 }
+
+func (f *feeder) inHole(slot uint32) bool {
+	for _, h := range f.holes {
+		if h.From <= slot && slot <= h.To {
+			return true
+		}
+	}
+	return false
+}
+
+// addHole records a slot range the feeder lacks, merging it with an adjacent or overlapping one;
+// true when it starts a new range.
+func (f *feeder) addHole(from, to uint32) bool {
+	for i := range f.holes {
+		h := &f.holes[i]
+		if from <= h.To+1 && h.From <= to+1 {
+			h.From, h.To = min(h.From, from), max(h.To, to)
+			return false
+		}
+	}
+	f.holes = append(f.holes, slotRange{from, to})
+	return true
 }
 
 const (

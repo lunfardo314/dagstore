@@ -3,6 +3,7 @@ package live
 import (
 	"database/sql"
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -41,13 +42,13 @@ func TestBranchListUnion(t *testing.T) {
 		return ret
 	}
 	// the first feeder lists nothing in 1050..1099: the range goes to the next feeder
-	must(t, n.onBranchList(peering.BranchListReply{FromSlot: 1000, ToSlot: 1149, Last: true, Entries: entries(all(1000, 1149, 1050, 1099)...)}))
+	must(t, n.onBranchList(peer.ID("a"), peering.BranchListReply{FromSlot: 1000, ToSlot: 1149, Last: true, Entries: entries(all(1000, 1149, 1050, 1099)...)}))
 	if f.next != 1000 || f.answered != 1 {
 		t.Fatalf("after an answer with an empty run: next %d, answered %d; want the same range asked again", f.next, f.answered)
 	}
 	// the second fills it: the fetch moves on, and the table holds the union
 	f.inFlight = true
-	must(t, n.onBranchList(peering.BranchListReply{FromSlot: 1000, ToSlot: 1149, Last: true, Entries: entries(all(1040, 1110, 0, 0)...)}))
+	must(t, n.onBranchList(peer.ID("b"), peering.BranchListReply{FromSlot: 1000, ToSlot: 1149, Last: true, Entries: entries(all(1040, 1110, 0, 0)...)}))
 	if f.next != 1150 || f.answered != 0 {
 		t.Fatalf("after the second answer: next %d, answered %d; want 1150, 0", f.next, f.answered)
 	}
@@ -58,12 +59,36 @@ func TestBranchListUnion(t *testing.T) {
 	}
 	// a run every feeder leaves empty is accepted after both answered
 	f.next, f.target, f.inFlight = 1150, 1299, true
-	for i := 0; i < 2; i++ {
+	for _, from := range []peer.ID{"a", "b"} {
 		f.inFlight = true
-		must(t, n.onBranchList(peering.BranchListReply{FromSlot: 1150, ToSlot: 1299, Last: true, Entries: entries(all(1150, 1299, 1200, 1220)...)}))
+		must(t, n.onBranchList(from, peering.BranchListReply{FromSlot: 1150, ToSlot: 1299, Last: true, Entries: entries(all(1150, 1299, 1200, 1220)...)}))
 	}
 	if f.next != 1300 {
 		t.Errorf("a run every feeder leaves empty held the fetch: next %d", f.next)
+	}
+	// each feeder's empty runs where the other listed branches are its holes, and pulls skip it
+	// there; the run both left empty (1200..1220) is the network's, no hole
+	a, b := n.feeders[0], n.feeders[1]
+	if !slices.Equal(a.holes, []slotRange{{1050, 1099}}) {
+		t.Errorf("feeder a holes %v, want [1050..1099]", a.holes)
+	}
+	if !slices.Equal(b.holes, []slotRange{{1000, 1039}, {1111, 1149}}) {
+		t.Errorf("feeder b holes %v, want [1000..1039 1111..1149]", b.holes)
+	}
+	if !a.inHole(1070) || a.inHole(1100) || a.inHole(1210) {
+		t.Errorf("feeder a: inHole wrong around its hole")
+	}
+	// the holes survive a restart: the branch list is fetched once
+	a.holes, b.holes = nil, nil
+	must(t, n.loadHoles())
+	if len(a.holes) != 1 || len(b.holes) != 2 {
+		t.Errorf("holes after reload: a %v, b %v", a.holes, b.holes)
+	}
+	// adjacent ranges, as consecutive requests find them, merge into one
+	c := &feeder{}
+	c.addHole(100, 249)
+	if c.addHole(250, 399) || !slices.Equal(c.holes, []slotRange{{100, 399}}) {
+		t.Errorf("adjacent holes did not merge: %v", c.holes)
 	}
 	// single empty slots, as the network leaves, do not ask again
 	if _, _, ok := emptyRun(map[uint32]struct{}{1: {}, 3: {}, 5: {}}, 1, 6); ok {

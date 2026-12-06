@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -49,6 +50,8 @@ type (
 		// of the next feeder too, and the lists merge.
 		seen     map[uint32]struct{}
 		answered int
+		// each feeder's own answer to the current range, to find the slots it lacks
+		own map[peer.ID]map[uint32]struct{}
 		// the trailing check: the branch list fetched again behind the canonical tip, so that a
 		// branch whose push a full send queue dropped, and which nothing references, still enters
 		// the branch table; checked is the slot it has reached
@@ -80,7 +83,7 @@ func (n *Node) onLineage(m any) error {
 	case lrbMsg:
 		return n.onLRB(m.from, m.r)
 	case branchListMsg:
-		return n.onBranchList(m.r)
+		return n.onBranchList(m.from, m.r)
 	case librariesFetched:
 		return n.onLibraries(m)
 	case heartbeatMsg:
@@ -275,7 +278,7 @@ func (n *Node) fetchBranchesStep() error {
 
 // onBranchList records the listed branches. An entry is a claim until the branch's bytes arrive,
 // when its stem names the predecessor itself (branchArrived).
-func (n *Node) onBranchList(r peering.BranchListReply) error {
+func (n *Node) onBranchList(from peer.ID, r peering.BranchListReply) error {
 	f := &n.branchFetch
 	for _, e := range r.Entries {
 		if err := n.claimBranch(e.Branch, e.Predecessor); err != nil {
@@ -289,8 +292,15 @@ func (n *Node) onBranchList(r peering.BranchListReply) error {
 	if f.seen == nil {
 		f.seen = make(map[uint32]struct{})
 	}
+	if f.own == nil {
+		f.own = make(map[peer.ID]map[uint32]struct{})
+	}
+	if f.own[from] == nil {
+		f.own[from] = make(map[uint32]struct{})
+	}
 	for _, e := range r.Entries {
 		f.seen[e.Branch.Slot()] = struct{}{}
+		f.own[from][e.Branch.Slot()] = struct{}{}
 	}
 	if !r.Last || !f.inFlight {
 		return nil
@@ -304,11 +314,88 @@ func (n *Node) onBranchList(r peering.BranchListReply) error {
 		}
 		slog.Warn("branch list: no feeder lists a branch in these slots", "from_slot", from, "to_slot", to, "feeders", f.answered)
 	}
-	f.next, f.seen, f.answered = r.ToSlot+1, nil, 0
+	if err := n.recordHoles(r.FromSlot, r.ToSlot); err != nil {
+		return err
+	}
+	f.next, f.seen, f.own, f.answered = r.ToSlot+1, nil, nil, 0
 	if f.checking {
 		return nil
 	}
 	return n.setMeta("branch_list_next", int64(f.next))
+}
+
+// recordHoles records, for each feeder that answered the range from..to, the runs of empty slots
+// in its answer where another feeder listed a branch: slots its txstore lacks. A run nobody listed
+// a branch in is the network's, not a hole.
+func (n *Node) recordHoles(from, to uint32) error {
+	f := &n.branchFetch
+	added := false
+	for _, fd := range n.feeders {
+		own, answered := f.own[fd.id]
+		if !answered {
+			continue
+		}
+		for s := from; s <= to; {
+			a, b, ok := emptyRun(own, s, to)
+			if !ok {
+				break
+			}
+			if listedIn(f.seen, a, b) {
+				if fd.addHole(a, b) {
+					slog.Info("feeder lacks slots: pulls skip it there", "name", fd.name, "from_slot", a)
+				}
+				added = true
+			}
+			s = b + 1
+		}
+	}
+	if !added {
+		return nil
+	}
+	return n.saveHoles()
+}
+
+func listedIn(seen map[uint32]struct{}, from, to uint32) bool {
+	for s := from; s <= to; s++ {
+		if hasSlot(seen, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// saveHoles keeps the feeders' holes across restarts: the branch list is fetched once.
+func (n *Node) saveHoles() error {
+	m := make(map[string][]slotRange)
+	for _, fd := range n.feeders {
+		if len(fd.holes) > 0 {
+			m[fd.id.String()] = fd.holes
+		}
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return n.setMeta("feeder_holes", data)
+}
+
+// loadHoles reads back what saveHoles kept, for the feeders still configured.
+func (n *Node) loadHoles() error {
+	var data []byte
+	if err := n.queryRow(`SELECT value FROM meta WHERE key = 'feeder_holes'`).Scan(&data); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	m := make(map[string][]slotRange)
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	for _, fd := range n.feeders {
+		fd.holes = m[fd.id.String()]
+	}
+	return nil
 }
 
 // emptyRun finds a run of at least emptyRunSlots slots in from..to with no branch listed.
@@ -349,9 +436,9 @@ func (n *Node) claimBranch(branch, pred base.TransactionID) error {
 // totals. A listed predecessor that differs from the stem's is a wrong claim, logged.
 func (n *Node) branchArrived(id int64, tx *transaction.Transaction) error {
 	txid := tx.ID()
-	stem := store.Stem(tx)
+	facts, hasStem := store.BranchFactsOf(tx)
 	pred, ok := tx.StemPredecessor()
-	if stem == nil || !ok {
+	if !hasStem || !ok {
 		return nil // parses as a branch but has no stem: linked or not, it never enters the branch table
 	}
 	pid, _, err := n.rowOf(pred)
@@ -372,10 +459,12 @@ func (n *Node) branchArrived(id int64, tx *transaction.Transaction) error {
 	if claimed.Valid && claimed.Int64 != pid {
 		slog.Warn("branch list claimed another predecessor", "branch", tx.IDShortString())
 	}
-	_, err = n.exec(`INSERT INTO branch(tx, slot, sequencer, predecessor, total_coverage, total_supply, slot_inflation) VALUES (?,?,?,?,?,?,?)
+	_, err = n.exec(`INSERT INTO branch(tx, slot, sequencer, predecessor, `+store.BranchColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(tx) DO UPDATE SET sequencer = excluded.sequencer, predecessor = excluded.predecessor,
-		total_coverage = excluded.total_coverage, total_supply = excluded.total_supply, slot_inflation = excluded.slot_inflation`,
-		id, txid.Slot(), seq, pid, int64(stem.TotalCoverage), int64(stem.TotalSupply), int64(stem.SlotInflation))
+		total_coverage = excluded.total_coverage, total_supply = excluded.total_supply, slot_inflation = excluded.slot_inflation,
+		frozen_coverage = excluded.frozen_coverage, num_confirmed = excluded.num_confirmed, num_seq_tx = excluded.num_seq_tx,
+		num_seq = excluded.num_seq, coverage_delta = excluded.coverage_delta`,
+		append([]any{id, txid.Slot(), seq, pid}, facts.Args()...)...)
 	return err
 }
 

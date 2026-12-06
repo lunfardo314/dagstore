@@ -97,6 +97,8 @@ type FeederStatus struct {
 	PulledIn   int64  `json:"pulled_in"`
 	PullsSent  int64  `json:"pulls_sent"`
 	Timeouts   int64  `json:"timeouts"`
+	// slot ranges its txstore lacks, found by the branch-list fetch; pulls skip it there
+	Holes [][2]uint32 `json:"holes,omitempty"`
 }
 
 type BranchFetch struct {

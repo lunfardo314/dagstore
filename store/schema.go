@@ -10,7 +10,7 @@ import (
 )
 
 // SchemaVersion is stored in meta and bumped on any change of the schema below.
-const SchemaVersion = "4"
+const SchemaVersion = "5"
 
 // Transaction kinds (tx.kind).
 const (
@@ -175,7 +175,7 @@ CREATE TABLE chain (
 	kind     INTEGER NOT NULL
 );
 
-`+chainOutputSchema+`
+` + chainOutputSchema + `
 
 CREATE TABLE lock_kind (
 	id   INTEGER PRIMARY KEY,
@@ -190,6 +190,12 @@ CREATE TABLE branch (
 	total_coverage INTEGER,
 	total_supply   INTEGER,
 	slot_inflation INTEGER,
+	-- from the stem's oracle data and the branch's sequencer output, NULL until the bytes arrive
+	frozen_coverage INTEGER,
+	num_confirmed   INTEGER, -- transactions the branch confirmed, as its stem declares
+	num_seq_tx      INTEGER, -- sequencer transactions among them
+	num_seq         INTEGER, -- distinct sequencers in its past cone
+	coverage_delta  INTEGER,
 	canonical_no   INTEGER,
 	fork           INTEGER,
 	sealed         INTEGER NOT NULL DEFAULT 0,

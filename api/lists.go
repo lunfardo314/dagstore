@@ -27,15 +27,22 @@ type branchRow struct {
 	TotalCoverage uint64 `json:"total_coverage"`
 	TotalSupply   uint64 `json:"total_supply"`
 	SlotInflation uint64 `json:"slot_inflation"`
-	CanonicalNo   int64  `json:"canonical_no,omitempty"`
-	Fork          int64  `json:"fork,omitempty"`
-	Sealed        bool   `json:"sealed"`
-	Gaps          int64  `json:"gaps,omitempty"`
+	// from the stem's oracle data and the sequencer output; absent until the branch's bytes arrive
+	FrozenCoverage *uint64 `json:"frozen_coverage,omitempty"`
+	NumConfirmed   *uint64 `json:"num_confirmed,omitempty"`
+	NumSeqTx       *uint64 `json:"num_seq_tx,omitempty"`
+	NumSeq         *uint64 `json:"num_seq,omitempty"`
+	CoverageDelta  *uint64 `json:"coverage_delta,omitempty"`
+	Competitors    int64   `json:"competitors,omitempty"`
+	CanonicalNo    int64   `json:"canonical_no,omitempty"`
+	Fork           int64   `json:"fork,omitempty"`
+	Sealed         bool    `json:"sealed"`
+	Gaps           int64   `json:"gaps,omitempty"`
 }
 
 // a branch only claimed by a branch list has no totals until its bytes arrive: read as 0
 const branchSelect = `SELECT b.tx, t.txid, b.slot, ch.chain_id, p.txid, coalesce(b.total_coverage, 0), coalesce(b.total_supply, 0), coalesce(b.slot_inflation, 0),
-		b.canonical_no, b.fork, b.sealed, b.gaps
+		b.canonical_no, b.fork, b.sealed, b.gaps, b.frozen_coverage, b.num_confirmed, b.num_seq_tx, b.num_seq, b.coverage_delta, b.competitors
 	FROM branch b
 	JOIN tx t ON t.id = b.tx
 	LEFT JOIN chain ch ON ch.id = b.sequencer
@@ -54,8 +61,10 @@ func (s *Server) branchRows(ctx context.Context, where string, args ...any) ([]*
 			txid, seq, pred   []byte
 			cov, supply, infl int64
 			canon, fork       sql.NullInt64
+			oracle            [5]sql.NullInt64
 		)
-		if err = rows.Scan(&b.tx, &txid, &b.Slot, &seq, &pred, &cov, &supply, &infl, &canon, &fork, &b.Sealed, &b.Gaps); err != nil {
+		if err = rows.Scan(&b.tx, &txid, &b.Slot, &seq, &pred, &cov, &supply, &infl, &canon, &fork, &b.Sealed, &b.Gaps,
+			&oracle[0], &oracle[1], &oracle[2], &oracle[3], &oracle[4], &b.Competitors); err != nil {
 			return nil, err
 		}
 		b.TxID, b.Short = txidStrings(txid)
@@ -68,6 +77,12 @@ func (s *Server) branchRows(ctx context.Context, where string, args ...any) ([]*
 		// stored as SQLite's signed integers, read back as the uint64 they were
 		b.TotalCoverage, b.TotalSupply, b.SlotInflation = uint64(cov), uint64(supply), uint64(infl)
 		b.CanonicalNo, b.Fork = canon.Int64, fork.Int64
+		for i, dst := range []**uint64{&b.FrozenCoverage, &b.NumConfirmed, &b.NumSeqTx, &b.NumSeq, &b.CoverageDelta} {
+			if oracle[i].Valid {
+				v := uint64(oracle[i].Int64)
+				*dst = &v
+			}
+		}
 		ret = append(ret, &b)
 	}
 	return ret, rows.Err()

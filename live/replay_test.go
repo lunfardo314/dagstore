@@ -311,6 +311,13 @@ func (r *replay) check() {
 	if !slices.Equal(gotChain, wantChain) {
 		t.Errorf("chain outputs in slots %d..%d differ from the importer's", lo, hi)
 	}
+	// the per-slot values on the canonical branch rows, as the live sync writes them
+	const branchValues = `SELECT hex(t.txid), b.total_coverage, b.total_supply, b.slot_inflation, b.frozen_coverage, b.num_confirmed,
+		b.num_seq_tx, b.num_seq, b.coverage_delta FROM branch b JOIN tx t ON t.id = b.tx
+		WHERE b.canonical_no IS NOT NULL AND b.slot BETWEEN ? AND ? ORDER BY b.slot`
+	if got, want := rowsOf(t, db, branchValues, lo, hi), rowsOf(t, r.imported, branchValues, lo, hi); !slices.Equal(got, want) {
+		t.Errorf("branch values in slots %d..%d differ from the importer's", lo, hi)
+	}
 	gotKept, wantKept := keptInSlots(t, db, lo, hi), keptInSlots(t, r.imported, lo, hi)
 	t.Logf("slots %d..%d: %d canonical branches, %d differ in confirmations; kept %d, imported %d", lo, hi, len(got), diff, gotKept, wantKept)
 	if gotKept != wantKept {
@@ -391,6 +398,25 @@ func chainOutputsIn(t *testing.T, db *sql.DB, lo, hi uint32) []string {
 	defer rows.Close()
 	var ret []string
 	cols, _ := rows.Columns()
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		must(t, rows.Scan(ptrs...))
+		ret = append(ret, fmt.Sprint(vals...))
+	}
+	return ret
+}
+
+// rowsOf runs a query and returns its rows printed, for comparing two databases.
+func rowsOf(t *testing.T, db *sql.DB, query string, args ...any) []string {
+	rows, err := db.Query(query, args...)
+	must(t, err)
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var ret []string
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))

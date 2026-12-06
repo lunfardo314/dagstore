@@ -226,7 +226,7 @@ func (n *Node) servable(txid base.TransactionID, p *pullState, fd *feeder, now t
 		return !p.unavailable && (p.lineage || n.canonicalWaits(txid))
 	}
 	slot := txid.Slot()
-	return n.pullable(fd, now) && (fd.oldest == 0 || fd.oldest <= slot) && (fd.floor == 0 || fd.floor <= slot)
+	return n.pullable(fd, now) && (fd.oldest == 0 || fd.oldest <= slot) && (fd.floor == 0 || fd.floor <= slot) && !fd.inHole(slot)
 }
 
 // canonicalWaits tells whether a canonical branch waits for the transaction.
@@ -294,6 +294,9 @@ func (n *Node) restore() error {
 	if err := n.queryRow(`SELECT value FROM meta WHERE key = 'branch_list_checked'`).Scan(&next); err == nil {
 		n.branchFetch.checked = uint32(next)
 	}
+	if err := n.loadHoles(); err != nil {
+		return err
+	}
 	rows, err := n.query(`SELECT t.txid, m.rounds FROM missing m JOIN tx t ON t.id = m.tx WHERE t.state = ?`, store.StateMissing)
 	if err != nil {
 		return err
@@ -347,6 +350,9 @@ func (n *Node) updateInfo() {
 	status := func(fd *feeder) api.FeederStatus {
 		fs := api.FeederStatus{Peer: fd.id.String(), Name: fd.name, Alive: n.peers.IsAlive(fd.id), OldestSlot: fd.oldest, PurgeFloor: fd.floor,
 			Pushes: fd.pushes.Load(), PulledIn: fd.pulledIn.Load(), PullsSent: fd.pullsSent.Load(), Timeouts: fd.timeouts.Load()}
+		for _, h := range fd.holes {
+			fs.Holes = append(fs.Holes, [2]uint32{h.From, h.To})
+		}
 		if fd.lrb != nil {
 			fs.LRBSlot = fd.lrb.Slot()
 			fs.LRBAge = time.Since(fd.lrbAt).Round(time.Second).String()

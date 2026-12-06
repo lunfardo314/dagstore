@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 	"time"
 
@@ -244,6 +245,7 @@ type Stats struct {
 		ByState   map[string]countSize `json:"by_state"`
 		ByKind    map[string]countSize `json:"by_kind"` // stored transactions only
 		Confirmed int64                `json:"confirmed"`
+		CountedAt *time.Time           `json:"counted_at"` // the counts come from a pass over the tx table, less often than the rest
 	} `json:"tx"`
 	Branches struct {
 		Total           int64 `json:"total"`
@@ -277,6 +279,7 @@ type Stats struct {
 		HistoryDays        float64           `json:"history_days"`
 		BytesPerHistoryDay float64           `json:"bytes_per_history_day"`
 		Tables             []tableSize       `json:"tables"`
+		TablesAt           *time.Time        `json:"tables_at"`        // the sizes come from a pass over the tables, less often than the rest
 		ArchiveSegments    []archive.Segment `json:"archive_segments"` // the ranges pruned to segments, oldest first
 	} `json:"database"`
 	Libraries []LibraryInfo `json:"libraries"`
@@ -296,32 +299,59 @@ func (s *Server) serveStats(w http.ResponseWriter, _ *http.Request) error {
 	return writeJSON(w, snap)
 }
 
-// statsDeadline bounds a stats snapshot. Each of its queries is a read transaction, and while one
-// is open SQLite cannot fold the WAL back into the database: a scan that ran for hours let the WAL
-// grow without bound, which slowed every read, the next scan's too. A scan of minutes, which the
-// full history needs, leaves the WAL a few hundred MB behind, folded at the next checkpoint.
-const statsDeadline = 15 * time.Minute
+// Each query of a stats snapshot is a read transaction, and while one is open SQLite cannot fold the
+// WAL back into the database: a scan of the whole history, minutes on spinning disks, let the WAL
+// grow by gigabytes. So the snapshot reads only small tables, and the figures that need the large
+// ones are computed less often, in short reads: the transaction counts over ranges of rows, the table
+// sizes one table at a time. queryDeadline bounds each read.
+const (
+	queryDeadline    = 2 * time.Minute
+	txCountsPeriod   = time.Hour
+	tableSizesPeriod = 6 * time.Hour
+	txCountRange     = 500_000
+)
 
-// RunStats computes the stats snapshot now and then every StatsInterval, until ctx is done.
+// heavyStats are the figures computed less often, kept between snapshots.
+type heavyStats struct {
+	byState, byKind map[string]countSize
+	confirmed       int64
+	countedAt       time.Time
+	tables          []tableSize
+	tablesAt        time.Time
+}
+
+// RunStats computes the stats snapshot now and then every StatsInterval, until ctx is done; the
+// transaction counts and the table sizes when due.
 func (s *Server) RunStats(ctx context.Context) {
+	var h heavyStats
 	for {
-		t := time.Now()
-		sctx, cancel := context.WithTimeout(ctx, statsDeadline)
-		snap, err := s.computeStats(sctx)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+		s.snapshot(ctx, &h)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(h.countedAt) >= txCountsPeriod {
+			t := time.Now()
+			if err := s.countTx(ctx, &h); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("stats: transaction counts failed, the previous ones kept", "err", err)
+			} else {
+				slog.Info("stats: transactions counted", "took", time.Since(t).Round(time.Second))
+				s.snapshot(ctx, &h)
 			}
-			slog.Warn("stats snapshot failed, the previous one kept", "err", err, "took", time.Since(t).Round(time.Second))
-		} else {
-			took := time.Since(t).Round(time.Millisecond)
-			snap.Took = took.String()
-			snap.Libraries = s.Libs.Info()
-			s.stats.Store(snap)
-			slog.Info("stats", "stored", snap.Tx.ByState["linked"].Count, "confirmed", snap.Tx.Confirmed,
-				"branches", snap.Branches.Total, "missing", snap.Missing.Pending, "lost", snap.Missing.Lost,
-				"file", fmt.Sprintf("%.1fGB", float64(snap.Database.FileBytes)/1e9), "took", took)
+		}
+		if time.Since(h.tablesAt) >= tableSizesPeriod {
+			t := time.Now()
+			if err := s.tableSizes(ctx, &h); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				slog.Warn("stats: table sizes failed, the previous ones kept", "err", err)
+			} else {
+				slog.Info("stats: table sizes measured", "took", time.Since(t).Round(time.Second))
+				s.snapshot(ctx, &h)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -331,33 +361,135 @@ func (s *Server) RunStats(ctx context.Context) {
 	}
 }
 
-func (s *Server) computeStats(ctx context.Context) (*Stats, error) {
+// snapshot computes the snapshot from the small tables and stores it with the heavy figures last
+// computed.
+func (s *Server) snapshot(ctx context.Context, h *heavyStats) {
+	t := time.Now()
+	sctx, cancel := context.WithTimeout(ctx, queryDeadline)
+	snap, err := s.computeStats(sctx, h)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("stats snapshot failed, the previous one kept", "err", err, "took", time.Since(t).Round(time.Second))
+		}
+		return
+	}
+	took := time.Since(t).Round(time.Millisecond)
+	snap.Took = took.String()
+	snap.Libraries = s.Libs.Info()
+	s.stats.Store(snap)
+	slog.Info("stats", "stored", snap.Tx.ByState["linked"].Count, "confirmed", snap.Tx.Confirmed,
+		"branches", snap.Branches.Total, "missing", snap.Missing.Pending, "lost", snap.Missing.Lost,
+		"file", fmt.Sprintf("%.1fGB", float64(snap.Database.FileBytes)/1e9), "took", took)
+}
+
+// countTx counts the transactions by state and kind over ranges of rows, each its own short read.
+func (s *Server) countTx(ctx context.Context, h *heavyStats) error {
+	byState, byKind := make(map[string]countSize), make(map[string]countSize)
+	var confirmed int64
+	var maxID int64
+	if err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(id), 0) FROM tx`).Scan(&maxID); err != nil {
+		return err
+	}
+	for lo := int64(0); lo <= maxID; lo += txCountRange {
+		qctx, cancel := context.WithTimeout(ctx, queryDeadline)
+		rows, err := s.db.QueryContext(qctx, `SELECT state, kind, count(*), coalesce(sum(size), 0), sum(confirming_branch IS NOT NULL)
+			FROM tx WHERE id >= ? AND id < ? GROUP BY state, kind`, lo, lo+txCountRange)
+		if err != nil {
+			cancel()
+			return err
+		}
+		for rows.Next() {
+			var state, kind sql.NullInt64
+			var n, size, conf int64
+			if err = rows.Scan(&state, &kind, &n, &size, &conf); err != nil {
+				break
+			}
+			sn := store.Name(store.StateNames, state)
+			c := byState[sn]
+			byState[sn] = countSize{c.Count + n, c.Bytes + size}
+			if state.Int64 == store.StateLinked || state.Int64 == store.StateIntake {
+				kn := store.Name(store.KindNames, kind)
+				c = byKind[kn]
+				byKind[kn] = countSize{c.Count + n, c.Bytes + size}
+			}
+			confirmed += conf
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	h.byState, h.byKind, h.confirmed, h.countedAt = byState, byKind, confirmed, time.Now().UTC()
+	return nil
+}
+
+// tableSizes measures each table and index, one at a time; tx_bytes, most of the file, is taken as
+// what the others leave of the pages in use instead of being visited page by page.
+func (s *Server) tableSizes(ctx context.Context, h *heavyStats) error {
+	var names []string
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type IN ('table', 'index') AND name != 'tx_bytes'`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	var pageSize, pages, free int64
+	for _, p := range []struct {
+		pragma string
+		dst    *int64
+	}{{"page_size", &pageSize}, {"page_count", &pages}, {"freelist_count", &free}} {
+		if err = s.db.QueryRowContext(ctx, "PRAGMA "+p.pragma).Scan(p.dst); err != nil {
+			return err
+		}
+	}
+	tables := make([]tableSize, 0, len(names)+1)
+	// sqlite_schema itself is page 1 and its overflow, counted with the rest
+	others := int64(0)
+	for _, name := range names {
+		qctx, cancel := context.WithTimeout(ctx, queryDeadline)
+		var n sql.NullInt64
+		err = s.db.QueryRowContext(qctx, `SELECT sum(pgsize) FROM dbstat WHERE name = ? AND aggregate = TRUE`, name).Scan(&n)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		tables = append(tables, tableSize{Name: name, Bytes: n.Int64})
+		others += n.Int64
+	}
+	tables = append(tables, tableSize{Name: "tx_bytes", Bytes: max(0, (pages-free)*pageSize-others)})
+	sort.Slice(tables, func(i, j int) bool { return tables[i].Bytes > tables[j].Bytes })
+	h.tables, h.tablesAt = tables, time.Now().UTC()
+	return nil
+}
+
+func (s *Server) computeStats(ctx context.Context, h *heavyStats) (*Stats, error) {
 	st := &Stats{ComputedAt: time.Now().UTC(), Config: s.cfg}
 	st.Tx.ByState = make(map[string]countSize)
 	st.Tx.ByKind = make(map[string]countSize)
-	rows, err := s.db.QueryContext(ctx, `SELECT state, kind, count(*), coalesce(sum(size), 0), sum(confirming_branch IS NOT NULL)
-		FROM tx GROUP BY state, kind`)
-	if err != nil {
-		return nil, err
+	for k, v := range h.byState {
+		st.Tx.ByState[k] = v
 	}
-	for rows.Next() {
-		var state, kind sql.NullInt64
-		var n, size, confirmed int64
-		if err = rows.Scan(&state, &kind, &n, &size, &confirmed); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		sn := store.Name(store.StateNames, state)
-		c := st.Tx.ByState[sn]
-		st.Tx.ByState[sn] = countSize{c.Count + n, c.Bytes + size}
-		if state.Int64 == store.StateLinked || state.Int64 == store.StateIntake {
-			kn := store.Name(store.KindNames, kind)
-			c = st.Tx.ByKind[kn]
-			st.Tx.ByKind[kn] = countSize{c.Count + n, c.Bytes + size}
-		}
-		st.Tx.Confirmed += confirmed
+	for k, v := range h.byKind {
+		st.Tx.ByKind[k] = v
 	}
-	rows.Close()
+	st.Tx.Confirmed = h.confirmed
+	if !h.countedAt.IsZero() {
+		st.Tx.CountedAt = ptr(h.countedAt)
+	}
+	var err error
+	var rows *sql.Rows
 
 	b := &st.Branches
 	if err = s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(canonical_no IS NOT NULL), 0), coalesce(sum(sealed), 0),
@@ -395,7 +527,7 @@ func (s *Server) computeStats(ctx context.Context) (*Stats, error) {
 		st.Dictionaries.Chains[store.Name(store.ChainKindNames, kind)] = n
 	}
 	rows.Close()
-	if err = s.databaseStats(ctx, st); err != nil {
+	if err = s.databaseStats(ctx, st, h); err != nil {
 		return nil, err
 	}
 	if st.Database.ArchiveSegments, err = archive.Segments(s.db); err != nil {
@@ -407,7 +539,7 @@ func (s *Server) computeStats(ctx context.Context) (*Stats, error) {
 	return st, nil
 }
 
-func (s *Server) databaseStats(ctx context.Context, st *Stats) error {
+func (s *Server) databaseStats(ctx context.Context, st *Stats, h *heavyStats) error {
 	d := &st.Database
 	if fi, err := os.Stat(s.cfg.DBPath); err == nil {
 		d.FileBytes = fi.Size()
@@ -439,18 +571,12 @@ func (s *Server) databaseStats(ctx context.Context, st *Stats) error {
 		d.HistoryDays = float64(last.Int64-first.Int64+1) * ledger.SlotDuration().Hours() / 24
 		d.BytesPerHistoryDay = float64(d.FileBytes) / d.HistoryDays
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name, pgsize FROM dbstat WHERE aggregate = TRUE ORDER BY pgsize DESC`)
-	if err != nil {
-		return err
+	d.Tables = h.tables
+	if d.Tables == nil {
+		d.Tables = []tableSize{}
 	}
-	defer rows.Close()
-	d.Tables = make([]tableSize, 0)
-	for rows.Next() {
-		var t tableSize
-		if err = rows.Scan(&t.Name, &t.Bytes); err != nil {
-			return err
-		}
-		d.Tables = append(d.Tables, t)
+	if !h.tablesAt.IsZero() {
+		d.TablesAt = ptr(h.tablesAt)
 	}
-	return rows.Err()
+	return nil
 }

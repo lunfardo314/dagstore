@@ -131,7 +131,7 @@
       <summary><h2>Database</h2></summary>
       <div class="cols">
         <div><table id="db"></table></div>
-        <div><h3><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, from the latest stats snapshot. Bytes per transaction divide by the transactions stored.">Size by table</span></h3><table id="tables"></table></div>
+        <div><h3><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, measured every 6 hours one table at a time; tx_bytes is what the others leave of the pages in use. Bytes per transaction divide by the transactions stored.">Size by table</span></h3><table id="tables"></table></div>
       </div>
     </details>
     <details class="card wide" id="libs-fold">
@@ -363,11 +363,14 @@ function renderStats(s) {
   const kinds = Object.entries(t.by_kind).sort((x, y) => y[1].count - x[1].count);
   const kindTip = {sequencer: "Milestones of the sequencers' chains.", branch: "Branch transactions: one sequencer's milestone closing a slot.",
     mining: "Transits of the mine chain.", plain: "Ordinary transactions: transfers, delegations, requests."};
+  const counted = !!t.counted_at, cnt = v => counted ? v : dim("counting…");
   rows("txs", [
+    ["Counted", "The transaction counts come from a pass over the whole transaction table, once an hour and in short reads, so they lag the rest of the page.",
+      counted ? new Date(t.counted_at).toLocaleString() : dim("first pass running")],
     ["Stored", "Transactions whose bytes are stored and linked into some branch's cone; the size is before compression.",
-      `${num(stored)} ${dim(`(${bytes((t.by_state.linked || {}).bytes)} raw)`)}`],
+      cnt(`${num(stored)} ${dim(`(${bytes((t.by_state.linked || {}).bytes)} raw)`)}`)],
     ["Confirmed", "In the past cone of a canonical branch: part of the agreed history. The rest are only in losing branches' cones.",
-      `${num(t.confirmed)} ${dim(`(${pct(t.confirmed, stored)})`)}`],
+      cnt(`${num(t.confirmed)} ${dim(`(${pct(t.confirmed, stored)})`)}`)],
     ...kinds.map(([k, v]) => [`· ${k}`, kindTip[k] || "", `${num(v.count)} ${dim(`(${pct(v.count, stored)})`)}`]),
     ["Accounts, chains", "Distinct accounts and chains seen in the outputs stored.",
       `${num(s.dictionaries.accounts)} accounts` + line2(Object.entries(s.dictionaries.chains).map(([k, v]) => `${num(v)} ${k}`).join(", "))],
@@ -379,11 +382,11 @@ function renderStats(s) {
       `<a href="/missing?state=lost">${num(m.lost)}</a>`, m.lost ? "bad" : "ok"],
     ["Oldest pending", "The oldest slot still waiting for a pull; sealing cannot pass it.", m.oldest_pending_slot == null ? "—" : "slot " + num(m.oldest_pending_slot)],
     ["Pruned placeholders", "References to transactions below the starting branch or moved to archive segments: known by ID only.",
-      num((t.by_state.pruned || {}).count || 0)],
+      cnt(num((t.by_state.pruned || {}).count || 0))],
   ]);
   rows("db", [
     ["File", "Size of the database file and of its write-ahead log.", `${bytes(d.file_bytes)} ${dim("+ log " + bytes(d.wal_bytes))}`],
-    ["Per stored transaction", "File size over the transactions stored, indexes included; transaction bytes are compressed.", Math.round(d.bytes_per_stored_tx) + " B"],
+    ["Per stored transaction", "File size over the transactions stored, indexes included; transaction bytes are compressed.", cnt(Math.round(d.bytes_per_stored_tx) + " B")],
     ["History held", "Days of canonical history, from the starting branch to the canonical tip.", d.history_days.toFixed(2) + " days"],
     ["Per day of history", "File size over the days held, and the same for a year.", bytes(d.bytes_per_history_day) + ` ${dim(`(${bytes(d.bytes_per_history_day * 365)} a year)`)}`],
     ["Free pages", "Space freed inside the file (by orphan purges or pruning), given back to the disk by incremental vacuum.",
@@ -393,7 +396,8 @@ function renderStats(s) {
       (d.archive_segments || []).length ? d.archive_segments.map(g => `<span class="mono">${esc(g.file)}</span> ${dim(`slots ${num(g.from_slot)} … ${num(g.to_slot)}`)}`).join("<br>") : dim("none: nothing pruned")],
   ]);
   const max = Math.max(...d.tables.map(x => x.bytes), 1);
-  $("tables").innerHTML = d.tables.map(x =>
+  $("tables").innerHTML = (d.tables_at ? `<tr><td colspan="3" class="dim">measured ${new Date(d.tables_at).toLocaleString()}, every 6 hours</td></tr>` :
+    `<tr><td colspan="3" class="dim">being measured, table by table</td></tr>`) + d.tables.map(x =>
     `<tr><th class="mono">${esc(x.name)}</th><td class="n tbar"><span class="fill" style="width:${(100 * x.bytes / max).toFixed(1)}%"></span>` +
     `<span class="txt">${bytes(x.bytes)}</span></td><td class="n dim">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("");
   const h = (text, tipText) => `<th>${label(text, tipText)}</th>`;

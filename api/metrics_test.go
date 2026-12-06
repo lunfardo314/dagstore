@@ -56,9 +56,29 @@ func TestMetrics(t *testing.T) {
 		t.Errorf("snapshot or live metrics before either exists")
 	}
 
-	snap, err := s.computeStats(context.Background())
+	// the heavy passes, the counts over row ranges and the sizes table by table, then the snapshot
+	var h heavyStats
+	if err := s.countTx(context.Background(), &h); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tableSizes(context.Background(), &h); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.computeStats(context.Background(), &h)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if snap.Tx.CountedAt == nil || snap.Database.TablesAt == nil {
+		t.Errorf("heavy figures without their time")
+	}
+	names := make(map[string]bool)
+	for _, tb := range snap.Database.Tables {
+		names[tb.Name] = true
+	}
+	for _, n := range []string{"tx", "tx_bytes", "branch", "chain_output"} {
+		if !names[n] {
+			t.Errorf("table %s missing from the sizes", n)
+		}
 	}
 	snap.Took = "1s"
 	s.stats.Store(snap)

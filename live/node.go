@@ -69,6 +69,8 @@ type Node struct {
 	walkedSlot       uint32
 	lrb              *base.TransactionID
 	lrbAskedAt       time.Time
+	dbPath           string    // the database file, for the size of its WAL
+	checkpointAt     time.Time // the last WAL size check
 	noMajorityLogged time.Time
 	branchFetch      branchFetch
 	pulls            map[base.TransactionID]*pullState
@@ -231,6 +233,10 @@ func New(db, readDB *sql.DB, env *global.Global, params dagstore.Params, libs *a
 func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, libs *api.Libraries, codec *store.Codec, libraryAPI string,
 	cfg *peering.Config) (*Node, error) {
 	cfg.IsDAGStore = true
+	var dbPath string
+	if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbPath); err != nil {
+		return nil, err
+	}
 	if len(cfg.Feeders) == 0 {
 		return nil, fmt.Errorf("peering.feeders: no feeder declared")
 	}
@@ -240,6 +246,7 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 	}
 	n := &Node{
 		db:         db,
+		dbPath:     dbPath,
 		rdb:        readDB,
 		params:     params,
 		env:        env,
@@ -377,10 +384,52 @@ func (n *Node) step() error {
 	if err := n.tx.Commit(); err != nil {
 		return err
 	}
+	if err := n.checkpointIfDue(); err != nil {
+		return err
+	}
 	if err := n.begin(); err != nil {
 		return err
 	}
 	n.updateInfo()
+	return nil
+}
+
+const checkpointPeriod = time.Minute
+
+// checkpointWALBytes is the WAL size the live loop truncates above; a variable for tests.
+var checkpointWALBytes int64 = 1 << 30
+
+// checkpointIfDue folds a WAL grown past checkpointWALBytes back into the database and truncates
+// it, between two write transactions. SQLite's automatic checkpoints never shrink the file, and
+// cannot reset the WAL while any reader holds an old snapshot; a reader that blocks it is
+// reported, since a WAL left to grow slows every read.
+func (n *Node) checkpointIfDue() error {
+	if time.Since(n.checkpointAt) < checkpointPeriod {
+		return nil
+	}
+	n.checkpointAt = time.Now()
+	fi, err := os.Stat(n.dbPath + "-wal")
+	if err != nil || fi.Size() < checkpointWALBytes {
+		return nil
+	}
+	// wait for readers only briefly: the loop must not stall behind a long one
+	if _, err = n.db.Exec(`PRAGMA busy_timeout = 200`); err != nil {
+		return err
+	}
+	var busy, frames, done int64
+	err = n.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done)
+	if _, err2 := n.db.Exec(`PRAGMA busy_timeout = 10000`); err == nil {
+		err = err2
+	}
+	if err != nil {
+		return err
+	}
+	if busy != 0 {
+		slog.Warn("WAL not truncated: a reader holds an old snapshot", "wal_gb", fmt.Sprintf("%.1f", float64(fi.Size())/1e9),
+			"frames", frames, "checkpointed", done)
+		return nil
+	}
+	slog.Info("WAL checkpointed and truncated", "was_gb", fmt.Sprintf("%.1f", float64(fi.Size())/1e9))
 	return nil
 }
 

@@ -296,16 +296,23 @@ func (s *Server) serveStats(w http.ResponseWriter, _ *http.Request) error {
 	return writeJSON(w, snap)
 }
 
+// statsDeadline bounds a stats snapshot. Each of its queries is a read transaction, and while one
+// is open SQLite cannot fold the WAL back into the database: a scan that ran for hours let the WAL
+// grow without bound, which slowed every read, the next scan's too.
+const statsDeadline = 2 * time.Minute
+
 // RunStats computes the stats snapshot now and then every StatsInterval, until ctx is done.
 func (s *Server) RunStats(ctx context.Context) {
 	for {
 		t := time.Now()
-		snap, err := s.computeStats(ctx)
+		sctx, cancel := context.WithTimeout(ctx, statsDeadline)
+		snap, err := s.computeStats(sctx)
+		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("stats snapshot failed", "err", err)
+			slog.Warn("stats snapshot failed, the previous one kept", "err", err, "took", time.Since(t).Round(time.Second))
 		} else {
 			took := time.Since(t).Round(time.Millisecond)
 			snap.Took = took.String()

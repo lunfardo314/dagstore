@@ -55,6 +55,7 @@ type Server struct {
 	cfg     Config
 	started time.Time
 	stats   atomic.Pointer[Stats]
+	sizer   tableSizer
 	// Live, when set, gives the live process's state for /status and the dashboard
 	Live func() *LiveStatus
 	// Libs are the ledger libraries in use, with their alarms
@@ -67,7 +68,11 @@ type Server struct {
 }
 
 func New(db *sql.DB, cfg Config, libs *Libraries, codec *store.Codec) *Server {
-	return &Server{db: db, cfg: cfg, started: time.Now(), Libs: libs, Codec: codec}
+	s := &Server{db: db, cfg: cfg, started: time.Now(), Libs: libs, Codec: codec}
+	if cfg.DBPath != "" {
+		s.sizer.load(cfg.DBPath + ".table_sizes.json")
+	}
+	return s
 }
 
 // Handler returns the routes of the query API, the dashboard and the DAG explorer.
@@ -100,6 +105,8 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /confirmed_in/{branch}", s.confirmedIn)
 	handle("GET /missing", s.missing)
 	handle("GET /export", s.export)
+	handle("GET /tables", s.tables)
+	handle("GET /table_size/{name}", s.tableSize)
 	mux.Handle("GET /metrics", s.metricsHandler(s.ExtraMetrics))
 	dag_explorer.Register(func(path string, h func(http.ResponseWriter, *http.Request)) {
 		mux.HandleFunc("GET "+path, h)

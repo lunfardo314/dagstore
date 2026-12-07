@@ -75,9 +75,6 @@
   /* progress bars */
   .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .bar > i { display: block; height: 100%; background: var(--accent); }
-  .tbar { position: relative; }
-  .tbar .fill { position: absolute; inset: 4px auto 4px 0; background: var(--line); border-radius: 2px; }
-  .tbar .txt { position: relative; }
 
   /* foldable sections, folded by default */
   details.card > summary { cursor: pointer; list-style: none; }
@@ -129,10 +126,7 @@
     <section class="card"><h2>Transactions</h2><table id="txs"></table></section>
     <details class="card wide" id="db-fold">
       <summary><h2>Database</h2></summary>
-      <div class="cols">
-        <div><table id="db"></table></div>
-        <div><h3><span class="tip" tabindex="0" data-tip="Disk taken by each table and index of the SQLite database, measured every 6 hours one table at a time; tx_bytes is what the others leave of the pages in use. Bytes per transaction divide by the transactions stored.">Size by table</span></h3><table id="tables"></table></div>
-      </div>
+      <table id="db"></table>
     </details>
     <details class="card wide" id="libs-fold">
       <summary><h2>Ledger upgrades</h2></summary>
@@ -395,11 +389,6 @@ function renderStats(s) {
     ["Archive segments", "Old ranges exported to compressed segment files and deleted from the database; a pruned transaction resolves to its segment.",
       (d.archive_segments || []).length ? d.archive_segments.map(g => `<span class="mono">${esc(g.file)}</span> ${dim(`slots ${num(g.from_slot)} … ${num(g.to_slot)}`)}`).join("<br>") : dim("none: nothing pruned")],
   ]);
-  const max = Math.max(...d.tables.map(x => x.bytes), 1);
-  $("tables").innerHTML = (d.tables_at ? `<tr><td colspan="3" class="dim">measured ${new Date(d.tables_at).toLocaleString()}, every 6 hours</td></tr>` :
-    `<tr><td colspan="3" class="dim">being measured, table by table</td></tr>`) + d.tables.map(x =>
-    `<tr><th class="mono">${esc(x.name)}</th><td class="n tbar"><span class="fill" style="width:${(100 * x.bytes / max).toFixed(1)}%"></span>` +
-    `<span class="txt">${bytes(x.bytes)}</span></td><td class="n dim">${stored ? Math.round(x.bytes / stored) + " B/tx" : ""}</td></tr>`).join("");
   const h = (text, tipText) => `<th>${label(text, tipText)}</th>`;
   $("libs").innerHTML = "<thead><tr>" +
     h("Upgrade", "Index of the ledger library: 0 is genesis, each later one an upgrade activated at a slot.") +

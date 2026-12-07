@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"syscall"
 	"time"
 
@@ -231,11 +230,6 @@ type countSize struct {
 	Bytes int64 `json:"bytes,omitempty"`
 }
 
-type tableSize struct {
-	Name  string `json:"name"`
-	Bytes int64  `json:"bytes"`
-}
-
 // Stats is the snapshot /stats returns, recomputed every StatsInterval: the aggregates scan whole
 // tables, so they are not computed per request.
 type Stats struct {
@@ -278,8 +272,6 @@ type Stats struct {
 		BytesPerStoredTx   float64           `json:"bytes_per_stored_tx"`
 		HistoryDays        float64           `json:"history_days"`
 		BytesPerHistoryDay float64           `json:"bytes_per_history_day"`
-		Tables             []tableSize       `json:"tables"`
-		TablesAt           *time.Time        `json:"tables_at"`        // the sizes come from a pass over the tables, less often than the rest
 		ArchiveSegments    []archive.Segment `json:"archive_segments"` // the ranges pruned to segments, oldest first
 	} `json:"database"`
 	Libraries []LibraryInfo `json:"libraries"`
@@ -301,14 +293,14 @@ func (s *Server) serveStats(w http.ResponseWriter, _ *http.Request) error {
 
 // Each query of a stats snapshot is a read transaction, and while one is open SQLite cannot fold the
 // WAL back into the database: a scan of the whole history, minutes on spinning disks, let the WAL
-// grow by gigabytes. So the snapshot reads only small tables, and the figures that need the large
-// ones are computed less often, in short reads: the transaction counts over ranges of rows, the table
-// sizes one table at a time. queryDeadline bounds each read.
+// grow by gigabytes. So the snapshot reads only small tables, and the transaction counts, which need
+// the large one, are computed hourly over ranges of rows, each a short read; a failed pass waits for
+// its period. Sizes per table are not measured on the live store: dbstat walks a whole table in one
+// step that a deadline cannot interrupt, and on spinning disks it held the WAL for hours.
 const (
-	queryDeadline    = 2 * time.Minute
-	txCountsPeriod   = time.Hour
-	tableSizesPeriod = 6 * time.Hour
-	txCountRange     = 500_000
+	queryDeadline  = 2 * time.Minute
+	txCountsPeriod = time.Hour
+	txCountRange   = 500_000
 )
 
 // heavyStats are the figures computed less often, kept between snapshots.
@@ -316,12 +308,11 @@ type heavyStats struct {
 	byState, byKind map[string]countSize
 	confirmed       int64
 	countedAt       time.Time
-	tables          []tableSize
-	tablesAt        time.Time
+	countTried      time.Time
 }
 
 // RunStats computes the stats snapshot now and then every StatsInterval, until ctx is done; the
-// transaction counts and the table sizes when due.
+// transaction counts when due.
 func (s *Server) RunStats(ctx context.Context) {
 	var h heavyStats
 	for {
@@ -329,8 +320,9 @@ func (s *Server) RunStats(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(h.countedAt) >= txCountsPeriod {
+		if time.Since(h.countTried) >= txCountsPeriod {
 			t := time.Now()
+			h.countTried = t
 			if err := s.countTx(ctx, &h); err != nil {
 				if ctx.Err() != nil {
 					return
@@ -338,18 +330,6 @@ func (s *Server) RunStats(ctx context.Context) {
 				slog.Warn("stats: transaction counts failed, the previous ones kept", "err", err)
 			} else {
 				slog.Info("stats: transactions counted", "took", time.Since(t).Round(time.Second))
-				s.snapshot(ctx, &h)
-			}
-		}
-		if time.Since(h.tablesAt) >= tableSizesPeriod {
-			t := time.Now()
-			if err := s.tableSizes(ctx, &h); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				slog.Warn("stats: table sizes failed, the previous ones kept", "err", err)
-			} else {
-				slog.Info("stats: table sizes measured", "took", time.Since(t).Round(time.Second))
 				s.snapshot(ctx, &h)
 			}
 		}
@@ -425,52 +405,6 @@ func (s *Server) countTx(ctx context.Context, h *heavyStats) error {
 		}
 	}
 	h.byState, h.byKind, h.confirmed, h.countedAt = byState, byKind, confirmed, time.Now().UTC()
-	return nil
-}
-
-// tableSizes measures each table and index, one at a time; tx_bytes, most of the file, is taken as
-// what the others leave of the pages in use instead of being visited page by page.
-func (s *Server) tableSizes(ctx context.Context, h *heavyStats) error {
-	var names []string
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type IN ('table', 'index') AND name != 'tx_bytes'`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var name string
-		if err = rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		names = append(names, name)
-	}
-	rows.Close()
-	var pageSize, pages, free int64
-	for _, p := range []struct {
-		pragma string
-		dst    *int64
-	}{{"page_size", &pageSize}, {"page_count", &pages}, {"freelist_count", &free}} {
-		if err = s.db.QueryRowContext(ctx, "PRAGMA "+p.pragma).Scan(p.dst); err != nil {
-			return err
-		}
-	}
-	tables := make([]tableSize, 0, len(names)+1)
-	// sqlite_schema itself is page 1 and its overflow, counted with the rest
-	others := int64(0)
-	for _, name := range names {
-		qctx, cancel := context.WithTimeout(ctx, queryDeadline)
-		var n sql.NullInt64
-		err = s.db.QueryRowContext(qctx, `SELECT sum(pgsize) FROM dbstat WHERE name = ? AND aggregate = TRUE`, name).Scan(&n)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		tables = append(tables, tableSize{Name: name, Bytes: n.Int64})
-		others += n.Int64
-	}
-	tables = append(tables, tableSize{Name: "tx_bytes", Bytes: max(0, (pages-free)*pageSize-others)})
-	sort.Slice(tables, func(i, j int) bool { return tables[i].Bytes > tables[j].Bytes })
-	h.tables, h.tablesAt = tables, time.Now().UTC()
 	return nil
 }
 
@@ -570,13 +504,6 @@ func (s *Server) databaseStats(ctx context.Context, st *Stats, h *heavyStats) er
 	if first.Valid {
 		d.HistoryDays = float64(last.Int64-first.Int64+1) * ledger.SlotDuration().Hours() / 24
 		d.BytesPerHistoryDay = float64(d.FileBytes) / d.HistoryDays
-	}
-	d.Tables = h.tables
-	if d.Tables == nil {
-		d.Tables = []tableSize{}
-	}
-	if !h.tablesAt.IsZero() {
-		d.TablesAt = ptr(h.tablesAt)
 	}
 	return nil
 }

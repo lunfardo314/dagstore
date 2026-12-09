@@ -1,13 +1,16 @@
 package api
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lunfardo314/dagstore/store"
+	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 )
@@ -52,6 +55,17 @@ func TestLibraryEndpoint(t *testing.T) {
 	if code, _ := get("/library/600"); code != 404 {
 		t.Errorf("slot 600: %d, want 404", code)
 	}
+	libs.built[700] = []byte(`{"functions":[{"sym":"f","source":"if(lessThan($0,$1),$0,$1)"},{"sym":"e"}]}`)
+	if code, body := get("/library/700/function/f"); code != 200 || !strings.Contains(body, `"formatted":"if(lessThan($0,$1),$0,$1)"`) {
+		t.Errorf("source of f: %d %s", code, body)
+	}
+	if code, _ := get("/library/700/function/e"); code != 404 {
+		t.Errorf("embedded e: %d, want 404", code)
+	}
+	if code, _ := get("/library/700/function/zz"); code != 404 {
+		t.Errorf("unknown zz: %d, want 404", code)
+	}
+	delete(libs.built, 700)
 	if code, _ := get("/library/x"); code != 400 {
 		t.Errorf("slot x: %d, want 400", code)
 	}
@@ -59,5 +73,38 @@ func TestLibraryEndpoint(t *testing.T) {
 	info := libs.Info()
 	if len(info) != 2 || !info[1].ActivationTime.Equal(ledger.ClockTime(base.T(500, 0))) || info[1].ActivationTime.Location().String() != "UTC" {
 		t.Errorf("info %+v: want slot 500's start in UTC", info)
+	}
+}
+
+// The source viewer's formatting keeps the meaning on the ledger's own library: every function with
+// an EasyFL source, formatted as the viewer serves it, compiles to the bytecode the library holds.
+func TestLibrarySourceFormatting(t *testing.T) {
+	ledger.InitWithTestingLedgerData()
+	lib := ledger.L(0)
+	var parsed struct {
+		Functions []struct {
+			Sym, Source, Bytecode string
+		}
+	}
+	if err := json.Unmarshal(easyfl.ToJSON(lib.Library, true, false), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, f := range parsed.Functions {
+		if f.Source == "" {
+			continue
+		}
+		out, err := easyfl.FormatSource(f.Source, sourceWidth)
+		if err != nil {
+			t.Fatalf("%s: %v", f.Sym, err)
+		}
+		got, _, err := lib.ExpressionSourceToBytecode(strings.Join(strings.Fields(out), ""))
+		if err != nil || hex.EncodeToString(got) != f.Bytecode {
+			t.Errorf("%s: formatted source compiles to %x (%v), want %s", f.Sym, got, err, f.Bytecode)
+		}
+		n++
+	}
+	if n < 100 {
+		t.Fatalf("only %d functions with a source", n)
 	}
 }

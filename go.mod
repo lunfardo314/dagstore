@@ -6,6 +6,7 @@ require (
 	github.com/dgraph-io/badger/v4 v4.9.4
 	github.com/klauspost/compress v1.19.0
 	github.com/libp2p/go-libp2p v0.48.0
+	github.com/lunfardo314/easyfl v0.0.0-20261209151424-1bc9518f65a7
 	github.com/lunfardo314/proxima v1.9.1
 	github.com/lunfardo314/unitrie v0.0.0-20261118094029-1b2fa7867ece
 	github.com/prometheus/client_golang v1.23.2
@@ -60,7 +61,6 @@ require (
 	github.com/libp2p/go-netroute v0.4.0 // indirect
 	github.com/libp2p/go-reuseport v0.4.0 // indirect
 	github.com/libp2p/go-yamux/v5 v5.1.0 // indirect
-	github.com/lunfardo314/easyfl v0.0.0-20261118074206-93f1327a29da // indirect
 	github.com/marten-seemann/tcp v0.0.0-20210406111302-dfbc87cc63fd // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mikioh/tcpinfo v0.0.0-20190314235526-30a79bb1804b // indirect

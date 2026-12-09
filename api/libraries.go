@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lunfardo314/dagstore/store"
+	"github.com/lunfardo314/easyfl"
 	"github.com/lunfardo314/proxima/ledger"
 	"github.com/lunfardo314/proxima/ledger/base"
 )
@@ -221,4 +223,44 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "application/json")
 	_, err = w.Write(js)
 	return err
+}
+
+// sourceWidth is the line width the source viewer formats to.
+const sourceWidth = 80
+
+// librarySource serves the EasyFL source of one function of the library activated at a slot,
+// formatted with nested indents for the dashboard's source viewer.
+func (s *Server) librarySource(w http.ResponseWriter, r *http.Request) error {
+	slot, err := strconv.ParseUint(r.PathValue("slot"), 10, 32)
+	if err != nil {
+		return badRequest("slot: %v", err)
+	}
+	js, ok := s.Libs.JSON(uint32(slot))
+	if !ok {
+		return notFound("no ledger library is activated at slot %d", slot)
+	}
+	var lib struct {
+		Functions []struct {
+			Sym    string `json:"sym"`
+			Source string `json:"source"`
+		} `json:"functions"`
+	}
+	if err := json.Unmarshal(js, &lib); err != nil {
+		return err
+	}
+	sym := r.PathValue("sym")
+	for _, f := range lib.Functions {
+		if f.Sym != sym {
+			continue
+		}
+		if f.Source == "" {
+			return notFound("%s is embedded: it has no EasyFL source", sym)
+		}
+		formatted, err := easyfl.FormatSource(f.Source, sourceWidth)
+		if err != nil {
+			return fmt.Errorf("formatting %s: %w", sym, err)
+		}
+		return writeJSON(w, map[string]string{"sym": sym, "source": f.Source, "formatted": formatted})
+	}
+	return notFound("the library of slot %d has no function %s", slot, sym)
 }

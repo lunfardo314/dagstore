@@ -85,6 +85,16 @@
   #libview .changed { background: color-mix(in srgb, var(--warn) 18%, transparent); border-left-color: var(--warn) !important; }
   #libview .removed { background: color-mix(in srgb, var(--bad) 14%, transparent); border-left-color: var(--bad) !important;
     text-decoration: line-through; }
+  #libview .srcbtn { font-size: 11px; padding: 0 6px; margin-left: 8px; text-decoration: none; }
+  #srcpop { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: none; align-items: center;
+    justify-content: center; z-index: 20; padding: 24px; }
+  #srcpop.on { display: flex; }
+  #srcpop .box { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 13px 15px;
+    width: min(900px, 100%); max-height: 100%; display: flex; flex-direction: column; }
+  #srcpop .top { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+  #srcpop .top .x { margin-left: auto; }
+  #srcpop pre { margin: 0; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--bg); font-size: 12px; line-height: 1.5; }
 
   /* progress bars */
   .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
@@ -153,6 +163,11 @@
     </details>
   </div>
   <footer id="footer"></footer>
+  <div id="srcpop" onclick="if (event.target === this) closeSource()"><div class="box">
+    <div class="top"><strong id="srcpop-title"></strong><span class="dim" id="srcpop-sub"></span>
+      <button class="linkbtn x" onclick="closeSource()">close</button></div>
+    <pre class="mono" id="srcpop-body"></pre>
+  </div></div>
 </div>
 <script>
 "use strict";
@@ -197,6 +212,26 @@ function markLibButtons() {
     b.classList.toggle("on", on); b.textContent = on ? "hide" : "show";
   });
 }
+// A function whose EasyFL source calls anything, rather than being a constant, gets a button that
+// pops up its source formatted by the dagstore with nested indents.
+const srcBtn = (f, slot) => f.source && f.source.includes("(")
+  ? `<button class="linkbtn srcbtn" onclick="showSource(${slot}, '${esc(f.sym)}')">source</button>` : "";
+async function showSource(slot, sym) {
+  $("srcpop-title").textContent = sym;
+  $("srcpop-sub").textContent = `library of slot ${num(slot)}`;
+  $("srcpop-body").textContent = "loading…";
+  $("srcpop").classList.add("on");
+  try {
+    const r = await fetch(`library/${slot}/function/${encodeURIComponent(sym)}`);
+    const body = await r.json();
+    $("srcpop-body").textContent = r.ok ? body.formatted : (body.error || `HTTP ${r.status}`);
+  } catch (e) {
+    $("srcpop-body").textContent = e.message;
+  }
+}
+function closeSource() { $("srcpop").classList.remove("on"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeSource(); });
+
 function renderLib(lib, prev, slot, prevSlot, index) {
   const ind = (v, pad) => JSON.stringify(v, null, 2).split("\n").map((l, i) => i ? pad + l : l).join("\n");
   const old = {};
@@ -207,14 +242,14 @@ function renderLib(lib, prev, slot, prevSlot, index) {
     have.add(f.sym);
     const cls = !prev ? "" : !(f.sym in old) ? "added" : old[f.sym] !== JSON.stringify(f) ? "changed" : "";
     if (cls === "added") added++; else if (cls === "changed") changed++;
-    return `<span class="blk ${cls}">    ${esc(ind(f, "    "))}${i < lib.functions.length - 1 ? "," : ""}</span>`;
+    return `<span class="blk ${cls}">    ${esc(ind(f, "    "))}${i < lib.functions.length - 1 ? "," : ""}${srcBtn(f, slot)}</span>`;
   });
   const gone = prev ? prev.functions.filter(f => !have.has(f.sym)) : [];
   const rest = Object.keys(lib).filter(k => k !== "functions");
   const vdCls = prev && JSON.stringify(lib.versionData) !== JSON.stringify(prev.versionData) ? "changed" : "";
   const top = rest.map(k => `<span class="blk ${k === "versionData" ? vdCls : ""}">  ${esc(JSON.stringify(k))}: ${esc(ind(lib[k], "  "))},</span>`).join("");
   const removed = gone.length ? `<span class="blk dim">  // in the library of slot ${num(prevSlot)}, not in this one:</span>` +
-    gone.map(f => `<span class="blk removed">    ${esc(ind(f, "    "))}</span>`).join("") : "";
+    gone.map(f => `<span class="blk removed">    ${esc(ind(f, "    "))}${srcBtn(f, prevSlot)}</span>`).join("") : "";
   const head = `<div class="head"><strong>Library ${index}, from slot ${num(slot)}</strong>` +
     (prev ? `<span class="legend"><span class="added">&nbsp;${added} new&nbsp;</span><span class="changed">&nbsp;${changed} changed&nbsp;</span>` +
       `<span class="removed">&nbsp;${gone.length} removed&nbsp;</span>${dim(`against slot ${num(prevSlot)}`)}</span>`

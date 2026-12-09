@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	handle("GET /export", s.export)
 	handle("GET /tables", s.tables)
 	handle("GET /library/{slot}", s.library)
+	handle("GET /library/{slot}/function/{sym}", s.librarySource)
 	handle("GET /table_size/{name}", s.tableSize)
 	mux.Handle("GET /metrics", s.metricsHandler(s.ExtraMetrics))
 	dag_explorer.Register(func(path string, h func(http.ResponseWriter, *http.Request)) {

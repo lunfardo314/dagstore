@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/lunfardo314/dagstore/store"
 	"github.com/lunfardo314/proxima/ledger"
+	"github.com/lunfardo314/proxima/ledger/base"
 )
 
 // Libraries are the ledger libraries a dagstore runs with (SPEC.md section 7.1): those stored in
@@ -74,10 +78,12 @@ func libraryHash(js []byte) ([]byte, error) {
 type LibraryInfo struct {
 	UpgradeIndex   uint16 `json:"upgrade_index"`
 	ActivationSlot uint32 `json:"activation_slot"`
-	Hash           string `json:"hash"`
-	Proven         bool   `json:"proven"`
-	Check          string `json:"check"`
-	Alarm          bool   `json:"alarm,omitempty"`
+	// ActivationTime is the wall-clock start of the activation slot
+	ActivationTime time.Time `json:"activation_time"`
+	Hash           string    `json:"hash"`
+	Proven         bool      `json:"proven"`
+	Check          string    `json:"check"`
+	Alarm          bool      `json:"alarm,omitempty"`
 }
 
 // Info lists the stored libraries and the build's not stored, by activation slot.
@@ -109,11 +115,25 @@ func (l *Libraries) Info() []LibraryInfo {
 	}
 	sort.Slice(ret, func(i, j int) bool { return ret[i].ActivationSlot < ret[j].ActivationSlot })
 	for i := range ret {
+		ret[i].ActivationTime = ledger.ClockTime(base.T(ret[i].ActivationSlot, 0)).UTC()
 		if !ret[i].Proven {
 			ret[i].UpgradeIndex = ret[i-1].UpgradeIndex + 1 // the genesis is stored, so i > 0
 		}
 	}
 	return ret
+}
+
+// JSON returns the library activated at slot: the stored one, else this build's.
+func (l *Libraries) JSON(slot uint32) ([]byte, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range l.stored {
+		if s.ActivationSlot == slot {
+			return s.JSON, true
+		}
+	}
+	js, ok := l.built[slot]
+	return js, ok
 }
 
 // Stored returns the stored libraries.
@@ -187,3 +207,18 @@ func Reconcile(stored []store.Library, built map[uint32][]byte, builtHash map[ui
 
 // BuiltHash returns the hashes of this build's libraries by activation slot.
 func (l *Libraries) BuiltHash() map[uint32][]byte { return l.builtHash }
+
+// library serves the ledger library activated at a slot, as stored or as this build makes it.
+func (s *Server) library(w http.ResponseWriter, r *http.Request) error {
+	slot, err := strconv.ParseUint(r.PathValue("slot"), 10, 32)
+	if err != nil {
+		return badRequest("slot: %v", err)
+	}
+	js, ok := s.Libs.JSON(uint32(slot))
+	if !ok {
+		return notFound("no ledger library is activated at slot %d", slot)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, err = w.Write(js)
+	return err
+}

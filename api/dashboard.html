@@ -72,6 +72,20 @@
   .note { color: var(--ink-faint); font-size: 11px; margin: 8px 0 2px; }
   .line2 { display: block; color: var(--ink-faint); font-size: 12px; margin-top: 2px; }
 
+  /* ledger library viewer: the formatted JSON, the delta against the previous library marked */
+  .linkbtn { font: inherit; font-size: 12px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--panel); color: var(--accent); cursor: pointer; }
+  .linkbtn.on { border-color: var(--accent); }
+  #libview .head { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin: 14px 0 8px; }
+  #libview .legend span { margin-right: 12px; font-size: 12px; }
+  #libview pre { margin: 0; max-height: 640px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 4px; background: var(--bg); font-size: 12px; line-height: 1.5; }
+  #libview pre .blk { display: block; border-left: 3px solid transparent; padding-left: 6px; margin-left: -9px; }
+  #libview .added { background: color-mix(in srgb, var(--good) 16%, transparent); border-left-color: var(--good) !important; }
+  #libview .changed { background: color-mix(in srgb, var(--warn) 18%, transparent); border-left-color: var(--warn) !important; }
+  #libview .removed { background: color-mix(in srgb, var(--bad) 14%, transparent); border-left-color: var(--bad) !important;
+    text-decoration: line-through; }
+
   /* progress bars */
   .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .bar > i { display: block; height: 100%; background: var(--accent); }
@@ -131,6 +145,7 @@
     <details class="card wide" id="libs-fold">
       <summary><h2>Ledger upgrades</h2></summary>
       <table class="grid-table" id="libs"></table>
+      <div id="libview"></div>
     </details>
     <details class="card wide" id="params-fold">
       <summary><h2>Main parameters and config</h2></summary>
@@ -152,6 +167,61 @@ const bytes = n => {
 };
 const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "—";
 const dim = s => `<span class="dim">${s}</span>`;
+const utc = t => t ? new Date(t).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC") : "";
+
+// The ledger library viewer. A library is a full set of functions keyed by "sym"; each function of
+// the shown library is marked new or changed against the library activated before it, and the
+// functions the previous one had and this one drops are listed after, struck through.
+let libShown = null;
+const libCache = {};
+const fetchLib = slot => libCache[slot] ||= fetch(`library/${slot}`).then(r => {
+  if (!r.ok) throw new Error(`library ${slot}: HTTP ${r.status}`);
+  return r.json();
+}).catch(e => { delete libCache[slot]; throw e; });
+async function showLib(slot, prevSlot, index) {
+  const box = $("libview");
+  if (libShown === slot) { libShown = null; box.innerHTML = ""; markLibButtons(); return; }
+  libShown = slot; markLibButtons();
+  box.innerHTML = `<p class="note">loading the library of slot ${num(slot)}…</p>`;
+  try {
+    const [lib, prev] = await Promise.all([fetchLib(slot), prevSlot == null ? null : fetchLib(prevSlot)]);
+    if (libShown !== slot) return;
+    box.innerHTML = renderLib(lib, prev, slot, prevSlot, index);
+  } catch (e) {
+    if (libShown === slot) box.innerHTML = `<p class="bad">${esc(e.message)}</p>`;
+  }
+}
+function markLibButtons() {
+  document.querySelectorAll("#libs .linkbtn").forEach(b => {
+    const on = b.getAttribute("onclick").startsWith(`showLib(${libShown},`);
+    b.classList.toggle("on", on); b.textContent = on ? "hide" : "show";
+  });
+}
+function renderLib(lib, prev, slot, prevSlot, index) {
+  const ind = (v, pad) => JSON.stringify(v, null, 2).split("\n").map((l, i) => i ? pad + l : l).join("\n");
+  const old = {};
+  (prev ? prev.functions : []).forEach(f => old[f.sym] = JSON.stringify(f));
+  const have = new Set();
+  let added = 0, changed = 0;
+  const fun = lib.functions.map((f, i) => {
+    have.add(f.sym);
+    const cls = !prev ? "" : !(f.sym in old) ? "added" : old[f.sym] !== JSON.stringify(f) ? "changed" : "";
+    if (cls === "added") added++; else if (cls === "changed") changed++;
+    return `<span class="blk ${cls}">    ${esc(ind(f, "    "))}${i < lib.functions.length - 1 ? "," : ""}</span>`;
+  });
+  const gone = prev ? prev.functions.filter(f => !have.has(f.sym)) : [];
+  const rest = Object.keys(lib).filter(k => k !== "functions");
+  const vdCls = prev && JSON.stringify(lib.versionData) !== JSON.stringify(prev.versionData) ? "changed" : "";
+  const top = rest.map(k => `<span class="blk ${k === "versionData" ? vdCls : ""}">  ${esc(JSON.stringify(k))}: ${esc(ind(lib[k], "  "))},</span>`).join("");
+  const removed = gone.length ? `<span class="blk dim">  // in the library of slot ${num(prevSlot)}, not in this one:</span>` +
+    gone.map(f => `<span class="blk removed">    ${esc(ind(f, "    "))}</span>`).join("") : "";
+  const head = `<div class="head"><strong>Library ${index}, from slot ${num(slot)}</strong>` +
+    (prev ? `<span class="legend"><span class="added">&nbsp;${added} new&nbsp;</span><span class="changed">&nbsp;${changed} changed&nbsp;</span>` +
+      `<span class="removed">&nbsp;${gone.length} removed&nbsp;</span>${dim(`against slot ${num(prevSlot)}`)}</span>`
+      : dim("the genesis library: nothing to compare with")) +
+    ` <a href="library/${slot}" target="_blank">raw JSON</a></div>`;
+  return head + `<pre class="mono">{\n${top}<span class="blk">  "functions": [</span>${fun.join("")}<span class="blk">  ]</span>${removed}}</pre>`;
+}
 const line2 = s => `<span class="line2">${s}</span>`;
 const txLink = (txid, short) => `<a class="mono" href="/tx/${esc(txid)}">${esc(short || txid.slice(0, 16) + "…")}</a>`;
 const label = (text, tip) => tip ? `<span class="tip" tabindex="0" data-tip="${esc(tip)}">${esc(text)}</span>` : esc(text);
@@ -392,14 +462,19 @@ function renderStats(s) {
   const h = (text, tipText) => `<th>${label(text, tipText)}</th>`;
   $("libs").innerHTML = "<thead><tr>" +
     h("Upgrade", "Index of the ledger library: 0 is genesis, each later one an upgrade activated at a slot.") +
-    h("From slot", "The slot from which this library defines the ledger's rules.") +
+    h("From slot", "The slot from which this library defines the ledger's rules, and when that slot starts (UTC).") +
     h("Hash", "Hash of the library; branches commit to it.") +
     h("Proven", "Fetched from a node with its proof that a branch commits to it, rather than taken from this build.") +
     h("Against this build", "Whether this build makes the same library for that upgrade; a difference raises an alarm.") +
-    "</tr></thead><tbody>" + s.libraries.map(l => {
+    h("Library", "The library as formatted JSON, its functions new or changed since the previous library marked.") +
+    "</tr></thead><tbody>" + s.libraries.map((l, i) => {
       const cls = l.alarm ? "bad" : l.check.startsWith("matches") || l.check === "genesis" ? "ok" : "warn";
-      return `<tr><td>${l.upgrade_index}</td><td>${num(l.activation_slot)}</td><td class="mono">${esc(l.hash.slice(0, 16))}…</td>` +
-        `<td>${l.proven ? "yes" : dim("not yet")}</td><td class="${cls}">${esc(l.check)}</td></tr>`;
+      const prev = i > 0 ? s.libraries[i - 1].activation_slot : null;
+      return `<tr><td>${l.upgrade_index}</td><td>${num(l.activation_slot)}<span class="line2">${esc(utc(l.activation_time))}</span></td>` +
+        `<td class="mono">${esc(l.hash.slice(0, 16))}…</td>` +
+        `<td>${l.proven ? "yes" : dim("not yet")}</td><td class="${cls}">${esc(l.check)}</td>` +
+        `<td><button class="linkbtn${libShown === l.activation_slot ? " on" : ""}" onclick="showLib(${l.activation_slot}, ${prev}, ${l.upgrade_index})">` +
+        `${libShown === l.activation_slot ? "hide" : "show"}</button></td></tr>`;
     }).join("") + "</tbody>";
   const p = s.config.params, c = s.config, sec = ns => (ns / 1e9) + " s";
   rows("params", [

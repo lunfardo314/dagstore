@@ -167,9 +167,11 @@ func (n *Node) readLinked(fromSlot, toSlot uint32) ([]streamedTx, error) {
 // ---- replica side
 
 // streamStep keeps the history stream going while a dagstore feeder's sealed slot is more than
-// CanonicalDepthSlots ahead of the walker: ranges follow one another, the first from the walker,
-// each started once the last has ended and at most one range ahead of the walker. With no such
-// feeder the stream is inactive and the walk pulls, as without it.
+// CanonicalDepthSlots ahead of the walker: ranges follow one another, each started once the last
+// has ended and at most one range ahead of the walker. The first starts after this dagstore's own
+// sealed slot, not at the walker: what the walk has passed but not received, pulls pending since
+// before the stream (a restart mid-sync), is streamed too. With no such feeder the stream is
+// inactive and the walk pulls, as without it.
 func (n *Node) streamStep() {
 	st := &n.stream
 	if n.startSlot == 0 {
@@ -195,7 +197,7 @@ func (n *Node) streamStep() {
 	}
 	from := st.next
 	if from == 0 {
-		from = walker
+		from = max(n.sealedSlot.Load()+1, n.startSlot)
 		n.frontier.Store(from - 1)
 	}
 	if from > src.sealed || from > walker+uint32(n.params.HistoryStreamSlots) {
@@ -272,6 +274,11 @@ func (n *Node) runStream(src *feeder, from, to uint32) {
 			if s := txid.Slot(); s > from && s-1 > done.lastFull {
 				done.lastFull = s - 1
 				n.frontier.Store(done.lastFull)
+			}
+			// leave half the intake queue to pushes and pull answers: a pull answer waiting behind
+			// streamed transactions past PullTimeout counts as unanswered
+			for len(n.in) > cap(n.in)/2 {
+				time.Sleep(5 * time.Millisecond)
 			}
 			n.receive(src.id, f[1+base.TransactionIDLength:], txid, true)
 			done.received++

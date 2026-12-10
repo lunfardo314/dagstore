@@ -28,7 +28,8 @@ type (
 		r    peering.BranchListReply
 	}
 	heartbeatMsg struct {
-		from peer.ID
+		from   peer.ID
+		sealed uint32
 	}
 
 	// branchFetch is the progress of reading the feeders' branch lists (SPEC.md section 6.2): from
@@ -88,6 +89,11 @@ func (n *Node) onLineage(m any) error {
 		return n.onLibraries(m)
 	case heartbeatMsg:
 		n.onDAGStorePeer(m.from)
+		if fd := n.feederByID[m.from]; fd != nil {
+			fd.sealed = m.sealed
+		}
+	case streamDone:
+		n.onStreamDone(m)
 	}
 	return nil
 }

@@ -325,6 +325,7 @@ func (n *Node) updateInfo() {
 		PendingPulls:      len(n.pulls),
 		Pushed:            cntPushed.Load(),
 		PulledIn:          cntPulledIn.Load(),
+		Streamed:          cntStreamed.Load(),
 		Duplicates:        cntDuplicate.Load(),
 		NotFromFeeders:    cntNotFeeder.Load(),
 		BadBytes:          cntBadBytes.Load(),
@@ -349,7 +350,7 @@ func (n *Node) updateInfo() {
 	}
 	status := func(fd *feeder) api.FeederStatus {
 		fs := api.FeederStatus{Peer: fd.id.String(), Name: fd.name, Alive: n.peers.IsAlive(fd.id), OldestSlot: fd.oldest, PurgeFloor: fd.floor,
-			Pushes: fd.pushes.Load(), PulledIn: fd.pulledIn.Load(), PullsSent: fd.pullsSent.Load(), Timeouts: fd.timeouts.Load()}
+			Pushes: fd.pushes.Load(), PulledIn: fd.pulledIn.Load(), Streamed: fd.streamed.Load(), PullsSent: fd.pullsSent.Load(), Timeouts: fd.timeouts.Load()}
 		for _, h := range fd.holes {
 			fs.Holes = append(fs.Holes, [2]uint32{h.From, h.To})
 		}
@@ -385,6 +386,7 @@ func (n *Node) updateInfo() {
 		info.WalkerSlot = &walkedSlot
 	}
 	n.setLRBReply()
+	n.sealedSlot.Store(n.metaSlot("sealed_tip"))
 	n.mu.Lock()
 	n.info = info
 	n.mu.Unlock()

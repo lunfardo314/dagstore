@@ -38,6 +38,9 @@ func (n *Node) walkStep() error {
 		if err != nil {
 			return err
 		}
+		if n.stream.active && slot > n.frontier.Load() {
+			return nil // the history stream is bringing this slot
+		}
 		if err = n.walk(bid, true, []int64{bid}); err != nil {
 			return err
 		}
@@ -532,17 +535,28 @@ func (n *Node) purgeOrphans() error {
 		return err
 	}
 	floorSlot := tip.Slot() - uint32(n.params.OrphanPurgeSlots)
-	floor := base.Slot2Bytes(floorSlot)
-	if _, err = n.exec(`DELETE FROM tx_bytes WHERE id IN (SELECT id FROM tx WHERE txid < ? AND state = ? AND kind != ?)`,
-		floor, store.StateIntake, store.KindBranch); err != nil {
-		return err
+	// what was pulled or streamed around the walker waits for the walk: from OrphanPurgeSlots below
+	// it to two stream ranges above it, since the next range is asked for halfway through the last
+	walker := max(n.walkedSlot, n.startSlot)
+	spareFrom := walker - min(walker, uint32(n.params.OrphanPurgeSlots))
+	spareTo := walker + 2*uint32(n.params.HistoryStreamSlots)
+	ranges := [][2]uint32{{0, min(floorSlot, spareFrom)}}
+	if spareTo+1 < floorSlot {
+		ranges = append(ranges, [2]uint32{spareTo + 1, floorSlot})
 	}
-	res, err := n.exec(`DELETE FROM tx WHERE txid < ? AND state = ? AND kind != ?`, floor, store.StateIntake, store.KindBranch)
-	if err != nil {
-		return err
-	}
-	if k, _ := res.RowsAffected(); k > 0 {
-		cntPurged.Add(k)
+	for _, r := range ranges {
+		lo, hi := base.Slot2Bytes(r[0]), base.Slot2Bytes(r[1])
+		if _, err = n.exec(`DELETE FROM tx_bytes WHERE id IN (SELECT id FROM tx WHERE txid >= ? AND txid < ? AND state = ? AND kind != ?)`,
+			lo, hi, store.StateIntake, store.KindBranch); err != nil {
+			return err
+		}
+		res, err := n.exec(`DELETE FROM tx WHERE txid >= ? AND txid < ? AND state = ? AND kind != ?`, lo, hi, store.StateIntake, store.KindBranch)
+		if err != nil {
+			return err
+		}
+		if k, _ := res.RowsAffected(); k > 0 {
+			cntPurged.Add(k)
+		}
 	}
 	return n.purgeLosingBranches(floorSlot)
 }

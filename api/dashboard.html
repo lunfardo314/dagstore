@@ -398,7 +398,7 @@ function renderStatus(st) {
       `<span class="${f.alive ? "ok" : "bad"}">${f.alive ? "alive" : "down"}</span>` +
       (f.lrb_slot ? `, LRB ${num(f.lrb_slot)} ${dim(`(${esc(f.lrb_age)} ago)`)}` : dim(", no LRB yet")) +
       line2(`txstore from slot ${f.oldest_slot ? num(f.oldest_slot) : "—"}` + (f.purge_floor ? `, purge floor ${num(f.purge_floor)}` : "") +
-        `; ${num(f.pushes)} pushed, ${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts` +
+        `; ${num(f.pushes)} pushed, ${f.streamed ? num(f.streamed) + " by history stream, " : ""}${num(f.pulled_in)} of ${num(f.pulls_sent)} pulls answered, ${num(f.timeouts)} timeouts` +
         ((f.holes || []).length ? `; lacks slots ${f.holes.map(h => `${num(h[0])} … ${num(h[1])}`).join(", ")}, not pulled from there` : ""))]),
     ...((lv.replicas || []).length ? [["Replicas", "Dagstores this one feeds (peering.dagstores): they get every transaction it stores and build their own copy of the history.",
       `${num(lv.to_replicas)} transactions passed on`]].concat(lv.replicas.map(f => [

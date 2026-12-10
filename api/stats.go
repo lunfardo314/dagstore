@@ -60,6 +60,7 @@ type LiveStatus struct {
 	Intake          int            `json:"intake_queue"`
 	Pushed          int64          `json:"pushed"`
 	PulledIn        int64          `json:"pulled_in"`
+	Streamed        int64          `json:"streamed"` // received by history stream from a source dagstore
 	Duplicates      int64          `json:"duplicates"`
 	NotFromFeeders  int64          `json:"not_from_feeders"`
 	BadBytes        int64          `json:"bad_bytes"`
@@ -95,6 +96,7 @@ type FeederStatus struct {
 	PurgeFloor uint32 `json:"purge_floor,omitempty"`
 	Pushes     int64  `json:"pushes"`
 	PulledIn   int64  `json:"pulled_in"`
+	Streamed   int64  `json:"streamed"`
 	PullsSent  int64  `json:"pulls_sent"`
 	Timeouts   int64  `json:"timeouts"`
 	// slot ranges its txstore lacks, found by the branch-list fetch; pulls skip it there

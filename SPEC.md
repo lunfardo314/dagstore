@@ -122,7 +122,7 @@ The dagstore checks the signature, not whether the signer was entitled to spend 
 
 ### 5.4 A dagstore as feeder: replication
 
-A dagstore's feeder can be another dagstore. That is the replication mechanism: no database copying, no second protocol, only the feeder relation of this section with a dagstore on the feeding side.
+A dagstore's feeder can be another dagstore. That is the replication mechanism: no database copying, only the feeder relation of this section with a dagstore on the feeding side, plus a history stream between dagstores for the first sync (below).
 
 **Declaration.** The same as for a node, on both sides: the replica lists the source in `peering.feeders`, the source lists the replica in `peering.dagstores`. Two dagstores may feed each other.
 
@@ -137,10 +137,21 @@ A dagstore's feeder can be another dagstore. That is the replication mechanism: 
 **Uses:**
 
 - a second copy of the history, kept current by pushes, for example two dagstores feeding each other;
-- starting a new dagstore without loading the nodes: its first sync runs entirely against a source, which holds the whole history, at a dagstore-to-dagstore pace that can be set higher than the pace towards nodes (`SourcePullsPerSecond`);
+- starting a new dagstore without loading the nodes: its first sync runs entirely against a source, which holds the whole history, by the history stream below;
 - a read-only replica with dagstores as its only feeders, for example behind a public explorer, so query load never reaches the dagstores the nodes rely on.
 
 A replica announces its own sealed branch like any dagstore; nodes act only on the dagstores they declared, so a replica nobody declared never causes a node to delete anything.
+
+**History stream (proposed 2026-12-10, not built).** Pulling history one transaction at a time is capped by the pull protocol: `SourcePullsPerSecond` (200) on the replica and 500 a second per stream on the serving side (proxima `peering/pull.go`). A first sync of the 121.5 million transactions ostore1 held on 2026-12-10 takes 7 days at 200 and 2.8 at 500. The history stream moves a source's history in bulk instead, between two dagstores only, with no change to proxima:
+
+- **Its own protocol.** The dagstore registers a libp2p protocol of its own, `/proxima/dagstore/history/1/<network number>`, on the peering host (`Peers.Host`), the network number being the one proxima's protocols carry (from the genesis library's hash), and opens streams on the host directly. Proxima's pull protocol and its limit are not involved. A source answers only peers in its `peering.dagstores` (`IsTrustedDAGStore`), one stream per peer at a time; a replica asks only its dagstore feeders.
+- **Request:** a slot range, `from_slot` and `to_slot`, at most `HistoryStreamSlots` slots.
+- **Answer:** in txid order, which is slot order, the bytes of every kept transaction the source holds in the range: every transaction it has linked into its canonical history, abandoned forks included (section 6.6); nothing from intake. Raw transaction bytes, not the source's compressed form, so the two databases need not share a schema or dictionaries. The answer ends with a closing frame naming the last slot sent in full. The source stops early at its own sealed tip, and a closing frame below `to_slot` says where to continue.
+- **On the replica:** each transaction goes through intake exactly as a pulled one (section 5.3): in-gate, parse, txid check, stored as intake. Nothing else from the source is taken: the replica's walk links, checks signatures and seals on its own, as for any feeder. So the rule above, transactions and nothing else, holds.
+- **When:** while a dagstore feeder's announced sealed slot (from its heartbeat) is more than `CanonicalDepthSlots` ahead of the replica's walker. Ranges follow one another, the first starting at the walker's slot, each asked for once the last has ended and at most one range ahead of the walker. While the stream is active, **the walk does not pass the last slot received in full**: it would otherwise run ahead through branches whose cones are on their way and pull them one by one, which a first test showed (600 slots: 96,308 transactions streamed, 112,416 pulled at the pull pace, revised 2026-12-10). With no such feeder, or once the walker is within `CanonicalDepthSlots` of the source's sealed slot, the stream is inactive and the walk pushes on and pulls as before.
+- **Failure:** a broken stream is asked again from the last slot the closing frame (or, without one, the last transaction received) shows complete. What a stream does not deliver is pulled as before, from the source at `SourcePullsPerSecond` and then down the ladder. A source on an older build does not know the protocol: opening the stream fails and the replica pulls, as today.
+- **Kept until walked.** The orphan purge deletes intake transactions older than the canonical tip minus `OrphanPurgeSlots` (section 6.5). During a first sync the walker is far behind the tip (on ostore1, 2026-12-05: walker at slot 230,901, canonical tip at 406,798), so streamed history would be deleted before the walker reaches it. The purge therefore spares intake transactions whose slot lies from `OrphanPurgeSlots` below the walker's slot to twice `HistoryStreamSlots` above it: the next range is asked for halfway through the last, so the stream runs up to two ranges ahead. Pulled history benefits too: today a transaction pulled for the walker can be purged before it is linked, and is pulled again.
+- **Pace:** bounded by the source reading and decompressing from its database and by the replica storing, not by a request rate. To be measured on the local replication setup (`live/TestReplication`) before a figure is promised.
 
 **Built.** A dagstore pushes what its intake stores for the first time to the dagstores in its `peering.dagstores`, except the peer it came from. It answers `PullLRB` with the LRB its own feeders agree on and its starting slot as the oldest slot it holds; nothing is answered before both are known. It answers `PullBranchList` from its branch table, listing only branches whose bytes are stored, with the predecessor their stem names, and refusing ranges as long as a node refuses. Pulls are answered from the database, as before. The handlers run on peering's goroutines and read only committed data. A replica learns from its feeder's heartbeat that the feeder is a dagstore, and pulls from it at `SourcePullsPerSecond`. `/status`, the dashboard and the metrics show the replicas and the other dagstores.
 
@@ -229,7 +240,7 @@ A transaction at slot `s` that is not kept (in no canonical branch's cone), once
 
 **The purge is safe anyway**, because it is not final. When a later branch includes a purged transaction, the walk reaches the reference to it and finds no row. Its slot is inside the history held, so it gets a `missing` placeholder, the branch waits on it, and the pull ladder fetches it from the feeders. They hold it, since the node that included it had to solidify it, and that node also pushes it again once it is persisted. A premature purge costs a pull, never a loss. The exception is a transaction included only after its slot was pruned to the archive (section 8.3), weeks late: it lies below the starting branch and stays a `pruned` placeholder. `OrphanPurgeSlots` is therefore a trade-off between the size of intake and the number of such re-pulls, not a correctness bound.
 
-During the first sync, live pushes pile up in intake for slots the history walker has not reached. They stay until linked or purged; they are not orphans until the tip-relative rule says so, measured against the canonical tip, not the walker.
+During the first sync, live pushes pile up in intake for slots the history walker has not reached. They stay until linked or purged; they are not orphans until the tip-relative rule says so, measured against the canonical tip, not the walker. The one exception is the window around the walker, from `OrphanPurgeSlots` below its slot to twice `HistoryStreamSlots` above it: what was pulled or streamed there is waiting for the walk and is not purged (section 5.4, history stream).
 
 ### 6.6 Forks
 
@@ -474,7 +485,8 @@ The test also found that the offline importer left its branches unwalked and wro
 | `PullTimeout` | 5 s | A feeder answers in well under a second; silence means it does not have it |
 | `HistoryPullsPerSecond` / `PullsPerSecondPerFeeder` | 20 / 5 | Far below the 500/s per-stream server limit |
 | `BroadPullPerSecond` | 1 | Every peer pays for a broad pull |
-| `SourcePullsPerSecond` | 200 | History pulls from a dagstore feeder; a source is built to serve history, the nodes are not |
+| `SourcePullsPerSecond` | 200 | History pulls from a dagstore feeder; a source is built to serve history, the nodes are not. With the history stream, only for what a stream did not deliver |
+| `HistoryStreamSlots` | 500 | One history stream request (section 5.4); at the 270 kept transactions a slot of 2026-12-10, about 135,000 transactions, 90 MB |
 | `MissingRetryRounds` / `MissingRetryInterval` | 3 / 10 min | Covers a feeder restart |
 | node `txstore.keep_slots` | 17480, min 8740 | Section 7.2 |
 

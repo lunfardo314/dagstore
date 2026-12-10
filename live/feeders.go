@@ -20,8 +20,11 @@ type feeder struct {
 	floor      uint32
 	budget     budget // pulls sent this second
 	isDAGStore bool   // it announced itself by heartbeat: a source, paced as one
+	sealed     uint32 // a dagstore's sealed slot, from its heartbeat: history streams up to it
+	// streamRetryAt passes the feeder over for history streams after one failed with nothing received
+	streamRetryAt time.Time
 
-	pushes, pulledIn, pullsSent, timeouts atomic.Int64
+	pushes, pulledIn, pullsSent, timeouts, streamed atomic.Int64
 	// silentPulls counts pulls timed out in a row, reset by any pull it answers; at
 	// silentPullsMax the feeder is passed over for silentPause, so the ladder does not wait out a
 	// timeout per pull on a feeder that has gone away but which peering still counts alive

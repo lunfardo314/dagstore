@@ -15,6 +15,7 @@ type Params struct {
 	PullsPerSecondPerFeeder int           `json:"pulls_per_second_per_feeder"`
 	BroadPullPerSecond      int           `json:"broad_pull_per_second"`
 	SourcePullsPerSecond    int           `json:"source_pulls_per_second"`
+	HistoryStreamSlots      int           `json:"history_stream_slots"`
 	MissingRetryRounds      int           `json:"missing_retry_rounds"`
 	MissingRetryInterval    time.Duration `json:"missing_retry_interval"`
 }
@@ -29,6 +30,7 @@ var DefaultParams = Params{
 	PullsPerSecondPerFeeder: 5,
 	BroadPullPerSecond:      1,
 	SourcePullsPerSecond:    200,
+	HistoryStreamSlots:      500,
 	MissingRetryRounds:      3,
 	MissingRetryInterval:    10 * time.Minute,
 }

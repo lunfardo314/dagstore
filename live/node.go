@@ -74,10 +74,16 @@ type Node struct {
 	noMajorityLogged time.Time
 	branchFetch      branchFetch
 	pulls            map[base.TransactionID]*pullState
+	stream           historyStream
 
 	mu       sync.Mutex // guards info, read by the API
 	info     api.LiveStatus
 	lrbReply atomic.Pointer[peering.LRBReply] // the answer to replicas' PullLRB
+	// sealedSlot is the sealed tip's slot, after each commit: history streams stop there
+	sealedSlot atomic.Uint32
+	// frontier is the last slot a history stream delivered in full: while one is active, the walk
+	// does not pass it
+	frontier atomic.Uint32
 }
 
 // received is a transaction from a feeder, parsed, or only its bytes when they are of a library
@@ -285,13 +291,14 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 	peers.OnPullLRB(n.answerPullLRB)
 	peers.OnPullBranchList(n.answerPullBranchList)
 	peers.OnLRBReply(func(from peer.ID, r peering.LRBReply) { n.lineage <- lrbMsg{from, r} })
-	peers.OnDAGStoreHeartbeat(func(from peer.ID, _ bool, _ peering.DAGStoreHeartbeat) {
+	peers.OnDAGStoreHeartbeat(func(from peer.ID, _ bool, hb peering.DAGStoreHeartbeat) {
 		select {
-		case n.lineage <- heartbeatMsg{from}:
+		case n.lineage <- heartbeatMsg{from, hb.SealedBranch.Slot()}:
 		default: // the next heartbeat comes in HeartbeatPeriod
 		}
 	})
 	peers.OnBranchListReply(func(from peer.ID, r peering.BranchListReply) { n.lineage <- branchListMsg{from, r} })
+	peers.Host().SetStreamHandler(historyProtocol(), n.serveHistory)
 	return n, nil
 }
 
@@ -375,6 +382,7 @@ func (n *Node) step() error {
 	if err := n.walkStep(); err != nil {
 		return err
 	}
+	n.streamStep()
 	if err := n.sealStep(); err != nil {
 		return err
 	}

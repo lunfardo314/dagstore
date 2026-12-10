@@ -26,12 +26,19 @@ var (
 // broad pull: checked for its txid, and dropped if it does not parse. Parsing is stage 1 only:
 // the signature is checked when the transaction is linked.
 func (n *Node) onTxBytes(from peer.ID, txBytes []byte, txid base.TransactionID) {
+	n.receive(from, txBytes, txid, false)
+}
+
+// receive takes a transaction in, pushed, pulled or, streamed true, from a history stream: a
+// streamed one is stored as pulled.
+func (n *Node) receive(from peer.ID, txBytes []byte, txid base.TransactionID, streamed bool) {
 	isFeeder := n.peers.IsFeeder(from)
 	if !isFeeder && !n.gate.WasPulled(txid) {
 		cntNotFeeder.Add(1)
 		return
 	}
 	pass, pulled := n.gate.CheckPass(txid)
+	pulled = pulled || streamed
 	if !pass {
 		cntDuplicate.Add(1)
 		return
@@ -59,11 +66,13 @@ func (n *Node) onTxBytes(from peer.ID, txBytes []byte, txid base.TransactionID) 
 		return
 	}
 	fd := n.feederByID[from]
-	if pulled {
+	switch {
+	case streamed:
+	case pulled:
 		cntPulledIn.Add(1)
 		fd.pulledIn.Add(1)
 		fd.silentPulls.Store(0)
-	} else {
+	default:
 		cntPushed.Add(1)
 		fd.pushes.Add(1)
 	}

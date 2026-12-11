@@ -3,7 +3,6 @@ package store
 import (
 	"fmt"
 	"os"
-	"syscall"
 )
 
 // Lock holds a lock on <db>.lock beside the database. Every process that opens a database holds it
@@ -12,19 +11,19 @@ import (
 type Lock struct{ f *os.File }
 
 // LockShared takes the shared lock, failing at once if pruning holds it.
-func LockShared(dbPath string) (*Lock, error) { return lock(dbPath, syscall.LOCK_SH) }
+func LockShared(dbPath string) (*Lock, error) { return lock(dbPath, false) }
 
 // LockExclusive takes the exclusive lock, failing at once if any process has the database open.
-func LockExclusive(dbPath string) (*Lock, error) { return lock(dbPath, syscall.LOCK_EX) }
+func LockExclusive(dbPath string) (*Lock, error) { return lock(dbPath, true) }
 
-func lock(dbPath string, how int) (*Lock, error) {
+func lock(dbPath string, exclusive bool) (*Lock, error) {
 	f, err := os.OpenFile(dbPath+".lock", os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+	if err = lockFile(f, exclusive); err != nil {
 		_ = f.Close()
-		if how == syscall.LOCK_EX {
+		if exclusive {
 			return nil, fmt.Errorf("%s is open in another process: stop it first", dbPath)
 		}
 		return nil, fmt.Errorf("%s is being pruned", dbPath)
@@ -32,4 +31,5 @@ func lock(dbPath string, how int) (*Lock, error) {
 	return &Lock{f}, nil
 }
 
+// Release drops the lock: closing the file releases it on every platform.
 func (l *Lock) Release() { _ = l.f.Close() }

@@ -1,0 +1,61 @@
+name: Build and upload assets
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  # go.mod pins the Proxima release; a local go.work must never take part in a release build
+  GOWORK: "off"
+  CGO_ENABLED: "0"
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+    name: Build ${{ matrix.os }}
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+
+      - name: Build
+        shell: bash
+        run: go build -v -trimpath -o ./bin/ ./cmd/...
+
+      - name: Package on Linux
+        if: runner.os == 'Linux'
+        run: |
+          archive="dagstore-${{ github.event.release.tag_name }}-linux.zip"
+          (cd bin && zip -r "../${archive}" .)
+          echo "archive=${archive}" >> $GITHUB_ENV
+
+      - name: Package on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          archive="dagstore-${{ github.event.release.tag_name }}-win64.zip"
+          powershell "Compress-Archive bin/* \"${archive}\""
+          echo "archive=${archive}" >> $GITHUB_ENV
+
+      - name: Package on MacOS
+        if: runner.os == 'macOS'
+        run: |
+          archive="dagstore-${{ github.event.release.tag_name }}-osx.zip"
+          (cd bin && zip -r "../${archive}" .)
+          echo "archive=${archive}" >> $GITHUB_ENV
+
+      - name: Upload release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ env.archive }}" --clobber

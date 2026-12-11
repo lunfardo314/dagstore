@@ -24,7 +24,11 @@ Early development. Three programs exist:
 - `dagstore`, which serves such a database: the query API, a dashboard, and Proxima's DAG explorer pages. With a config file it also follows the network through one or more Proxima nodes, its *feeders*: it receives every transaction they take in, pulls what is missing, links and checks the history branch by branch and seals it ([SPEC.md](SPEC.md), section 6.7). A dagstore can also feed another one, which then keeps its own copy of the history (section 5.4).
 - `dagstore-archive`, which moves old history out of a database into compressed archive files, *segments*, and builds a database from them (section 8.3).
 
-Deleting history from the nodes' own storage, once a dagstore holds it, is built on the node side but has not been run in production yet.
+Once a dagstore holds a part of the history, a Proxima node from release v1.9.2 on can delete that part from its own storage (`txstore.purge: true`, with a trusted dagstore in `peering.dagstores`).
+
+## Releases
+
+Each release on GitHub carries the four programs built for Linux, Windows and macOS (`dagstore`, `dagstore-archive`, `dagstore-import`, `dagstore-migrate`), built with Go 1.26.11. To build from source instead: `go build -o bin/ ./cmd/...`, with Go 1.26 or later.
 
 ## How to run
 

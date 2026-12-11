@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/lunfardo314/dagstore"
@@ -491,10 +490,7 @@ func (s *Server) databaseStats(ctx context.Context, st *Stats, h *heavyStats) er
 	if fi, err := os.Stat(s.cfg.DBPath + "-wal"); err == nil {
 		d.WALBytes = fi.Size()
 	}
-	var fs syscall.Statfs_t
-	if syscall.Statfs(filepath.Dir(s.cfg.DBPath), &fs) == nil {
-		d.DiskFreeBytes = int64(fs.Bavail) * fs.Bsize
-	}
+	d.DiskFreeBytes = diskFree(filepath.Dir(s.cfg.DBPath))
 	for _, p := range []struct {
 		pragma string
 		dst    *int64

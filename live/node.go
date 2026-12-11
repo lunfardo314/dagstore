@@ -334,6 +334,9 @@ func (n *Node) Run(ctx context.Context) error {
 	defer report.Stop()
 	purge := time.NewTicker(time.Minute)
 	defer purge.Stop()
+	// the gate's TTL and size cap act only when it is purged, as the node's input queue does
+	gatePurge := time.NewTicker(10 * time.Second)
+	defer gatePurge.Stop()
 	libTimer := time.NewTimer(30 * time.Second)
 	defer libTimer.Stop()
 
@@ -357,7 +360,10 @@ func (n *Node) Run(ctx context.Context) error {
 			n.sendHeartbeat()
 		case <-report.C:
 			n.report()
+		case <-gatePurge.C:
+			n.gate.Purge()
 		case <-purge.C:
+			n.gate.RecreateMap() // a Go map never shrinks; a copy releases what was deleted
 			err = n.purgeOrphans()
 		case <-libTimer.C:
 			if n.libraryAPI != "" {

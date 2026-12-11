@@ -297,7 +297,10 @@ func (n *Node) restore() error {
 	if err := n.loadHoles(); err != nil {
 		return err
 	}
-	rows, err := n.query(`SELECT t.txid, m.rounds FROM missing m JOIN tx t ON t.id = m.tx WHERE t.state = ?`, store.StateMissing)
+	// before the first step: a history stream started then begins after the sealed slot, not at slot 0
+	n.sealedSlot.Store(n.metaSlot("sealed_tip"))
+	// CROSS JOIN keeps missing as the outer table; a plain join lets SQLite scan all of tx
+	rows, err := n.query(`SELECT t.txid, m.rounds FROM missing m CROSS JOIN tx t ON t.id = m.tx WHERE t.state = ?`, store.StateMissing)
 	if err != nil {
 		return err
 	}

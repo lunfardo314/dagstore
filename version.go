@@ -11,7 +11,7 @@ import (
 // B is the minor version. Change of the version means breaking change, for example of the schema
 // C is the subversion. Change of it means non-breaking change
 // pN marks the N-th optional patch of vA.B.C
-const Version = "v0.1.2"
+const Version = "v0.1.3"
 
 var (
 	CommitHash       = "N/A"

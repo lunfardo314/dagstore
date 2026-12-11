@@ -81,7 +81,9 @@ func (n *Node) ladderStep(txid base.TransactionID, tried int) (*feeder, bool) {
 // waits for. A pull whose step has no budget left this second waits for the next call.
 func (n *Node) pullDue() error {
 	// While the loop is behind on intake, pulls neither go out nor time out: a reply waiting in the
-	// intake queue is an answer, not a timeout, and more pulls would only lengthen the queue.
+	// intake queue is an answer, not a timeout, and more pulls would only lengthen the queue. Below
+	// that the queue still delays replies, by as long as the last one waited, so the timeout counts
+	// from when a reply would come out of the queue.
 	if len(n.in) > cap(n.in)/2 {
 		return nil
 	}
@@ -94,7 +96,7 @@ func (n *Node) pullDue() error {
 	var cands []cand
 	for txid, p := range n.pulls {
 		if p.inFlight {
-			timeout := n.params.PullTimeout
+			timeout := n.params.PullTimeout + n.queueDelay
 			if p.to == nil {
 				timeout *= 2 // a broad pull waits for the slowest of every peer
 			}

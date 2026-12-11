@@ -69,8 +69,9 @@ type Node struct {
 	walkedSlot       uint32
 	lrb              *base.TransactionID
 	lrbAskedAt       time.Time
-	dbPath           string    // the database file, for the size of its WAL
-	checkpointAt     time.Time // the last WAL size check
+	dbPath           string        // the database file, for the size of its WAL
+	checkpointAt     time.Time     // the last WAL size check
+	queueDelay       time.Duration // how long the last received transaction waited in the intake queue
 	noMajorityLogged time.Time
 	branchFetch      branchFetch
 	pulls            map[base.TransactionID]*pullState
@@ -95,6 +96,7 @@ type received struct {
 	txid   base.TransactionID
 	raw    []byte
 	pulled bool
+	at     time.Time // when it was queued: the queue's delay is added to the pull timeout
 	// notFeeder: from a peer that is not a feeder, answering a pull: another dagstore or, after a
 	// broad pull, any peer
 	notFeeder bool
@@ -347,6 +349,9 @@ func (n *Node) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return n.tx.Commit()
 		case r := <-n.in:
+			if !r.at.IsZero() {
+				n.queueDelay = time.Since(r.at)
+			}
 			err = n.intake(r)
 		case m := <-n.lineage:
 			err = n.onLineage(m)
@@ -410,6 +415,9 @@ func (n *Node) step() error {
 
 const checkpointPeriod = time.Minute
 
+// checkpointRetry is how soon a truncation blocked by a reader is tried again.
+const checkpointRetry = 5 * time.Second
+
 // checkpointWALBytes is the WAL size the live loop truncates above; a variable for tests.
 var checkpointWALBytes int64 = 1 << 30
 
@@ -424,6 +432,7 @@ func (n *Node) checkpointIfDue() error {
 	n.checkpointAt = time.Now()
 	fi, err := os.Stat(n.dbPath + "-wal")
 	if err != nil || fi.Size() < checkpointWALBytes {
+		store.CheckpointWanted.Store(false)
 		return nil
 	}
 	// wait for readers only briefly: the loop must not stall behind a long one
@@ -439,10 +448,15 @@ func (n *Node) checkpointIfDue() error {
 		return err
 	}
 	if busy != 0 {
-		slog.Warn("WAL not truncated: a reader holds an old snapshot", "wal_gb", fmt.Sprintf("%.1f", float64(fi.Size())/1e9),
-			"frames", frames, "checkpointed", done)
+		// long scans pause between their reads while this is set; try again soon instead of in a minute
+		if !store.CheckpointWanted.Swap(true) {
+			slog.Warn("WAL not truncated: a reader holds an old snapshot", "wal_gb", fmt.Sprintf("%.1f", float64(fi.Size())/1e9),
+				"frames", frames, "checkpointed", done)
+		}
+		n.checkpointAt = time.Now().Add(checkpointRetry - checkpointPeriod)
 		return nil
 	}
+	store.CheckpointWanted.Store(false)
 	slog.Info("WAL checkpointed and truncated", "was_gb", fmt.Sprintf("%.1f", float64(fi.Size())/1e9))
 	return nil
 }

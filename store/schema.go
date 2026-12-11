@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -291,6 +292,11 @@ func Create(path string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+// CheckpointWanted is set while the live loop's WAL truncation waits for readers to finish. A long
+// scan made of many short reads pauses between them until it clears: read back to back, they leave
+// the truncation no moment without a reader.
+var CheckpointWanted atomic.Bool
 
 // Open opens an existing database with one connection: the dagstore has one writer, and readers
 // open their own.

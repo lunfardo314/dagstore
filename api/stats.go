@@ -374,6 +374,14 @@ func (s *Server) countTx(ctx context.Context, h *heavyStats) error {
 		return err
 	}
 	for lo := int64(0); lo <= maxID; lo += txCountRange {
+		// let a waiting WAL truncation find a moment with no reader, for at most a few seconds
+		for i := 0; i < 50 && store.CheckpointWanted.Load(); i++ {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 		qctx, cancel := context.WithTimeout(ctx, queryDeadline)
 		rows, err := s.db.QueryContext(qctx, `SELECT state, kind, count(*), coalesce(sum(size), 0), sum(confirming_branch IS NOT NULL)
 			FROM tx WHERE id >= ? AND id < ? GROUP BY state, kind`, lo, lo+txCountRange)

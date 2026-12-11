@@ -51,7 +51,7 @@ func (n *Node) receive(from peer.ID, txBytes []byte, txid base.TransactionID, st
 		n.gate.Accept(txid)
 		cntVersionMismatch.Add(1)
 		n.libs.Alarm("feeders send transactions of a library this dagstore does not have, stored unparsed: " + err.Error())
-		n.in <- received{from: from, txid: txid, raw: txBytes, pulled: pulled}
+		n.in <- received{from: from, txid: txid, raw: txBytes, pulled: pulled, at: time.Now()}
 		return
 	}
 	if err != nil || tx.ID() != txid {
@@ -62,7 +62,7 @@ func (n *Node) receive(from peer.ID, txBytes []byte, txid base.TransactionID, st
 	n.gate.Accept(txid)
 	if !isFeeder {
 		cntPulledIn.Add(1)
-		n.in <- received{from: from, tx: tx, txid: txid, raw: txBytes, pulled: true, notFeeder: true}
+		n.in <- received{from: from, tx: tx, txid: txid, raw: txBytes, pulled: true, notFeeder: true, at: time.Now()}
 		return
 	}
 	fd := n.feederByID[from]
@@ -76,7 +76,7 @@ func (n *Node) receive(from peer.ID, txBytes []byte, txid base.TransactionID, st
 		cntPushed.Add(1)
 		fd.pushes.Add(1)
 	}
-	n.in <- received{from: from, tx: tx, txid: txid, raw: txBytes, pulled: pulled}
+	n.in <- received{from: from, tx: tx, txid: txid, raw: txBytes, pulled: pulled, at: time.Now()}
 }
 
 // onPullRequest answers a peer's pull from the database: any age, since the dagstore keeps it all.

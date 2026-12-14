@@ -110,7 +110,7 @@ func newForkNode(t *testing.T, name string) *forkNode {
 	params := dagstore.DefaultParams
 	params.CanonicalDepthSlots = 64
 	n := &Node{db: db, params: params, codec: codec, pulls: make(map[base.TransactionID]*pullState),
-		gate: ingate.New[base.TransactionID](time.Hour, 1000, 10000)}
+		gate: ingate.New[base.TransactionID](time.Hour, 1000, 10000), oracleWaiting: make(map[base.TransactionID]oracleMsg)}
 	n.branchFetch.started, n.branchFetch.done = true, true
 	must(t, n.begin())
 	f := &forkNode{n: n, ids: make(map[string]int64)}
@@ -238,8 +238,26 @@ func TestLosingBranchesPurged(t *testing.T) {
 		_, err := n.exec(q, f.ids["L150"])
 		must(t, err)
 	}
+	// oracle data is deleted with its branch: L150's goes, A150's stays
+	for _, name := range []string{"L150", "A150"} {
+		_, err := n.exec(`INSERT INTO branch_oracle(branch, bytes) VALUES (?, ?)`, f.ids[name], []byte{1, 2, 3})
+		must(t, err)
+	}
 	f.follow(t, "A300")
 	must(t, n.purgeOrphans())
+
+	var oracleLeft []int64
+	rs, err := n.tx.Query(`SELECT branch FROM branch_oracle`)
+	must(t, err)
+	for rs.Next() {
+		var id int64
+		must(t, rs.Scan(&id))
+		oracleLeft = append(oracleLeft, id)
+	}
+	must(t, rs.Close())
+	if len(oracleLeft) != 1 || oracleLeft[0] != f.ids["A150"] {
+		t.Errorf("oracle data left %v, want only A150's (%d)", oracleLeft, f.ids["A150"])
+	}
 
 	competitors := func(name string) (c int) {
 		must(t, n.queryRow(`SELECT competitors FROM branch WHERE tx = ?`, f.ids[name]).Scan(&c))

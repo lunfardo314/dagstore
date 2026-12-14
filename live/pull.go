@@ -379,6 +379,7 @@ func (n *Node) updateInfo() {
 		info.Replicas = append(info.Replicas, api.FeederStatus{Peer: id.String(), Name: n.replicaNames[i], Alive: n.alive(id)})
 	}
 	info.ToReplicas = cntToReplicas.Load()
+	info.OracleStored, info.OracleMismatch = cntOracleStored.Load(), cntOracleMismatch.Load()
 	if n.lrb != nil {
 		info.LRB = n.lrb.StringHex()
 		info.LRBSlot = n.lrb.Slot()

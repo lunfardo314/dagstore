@@ -97,6 +97,7 @@ func Prune(db *sql.DB, manifestPath string) error {
 		`DELETE FROM missing WHERE tx IN (` + inRange + `)`,
 		`DELETE FROM fork WHERE tip IN (` + inRange + `)`,
 		`DELETE FROM branch WHERE tx IN (` + inRange + `)`,
+		`DELETE FROM branch_oracle WHERE branch IN (` + inRange + `)`,
 		// referenced from above: baselines (no index, one scan of what stays), branch predecessors
 		// and fork rows; inputs and endorsements are checked by their indexes below
 		`CREATE TEMP TABLE keep (id INTEGER PRIMARY KEY)`,

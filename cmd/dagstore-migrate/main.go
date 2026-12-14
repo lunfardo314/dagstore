@@ -1,5 +1,5 @@
 // Command dagstore-migrate brings a dagstore database from schema 4 to schema 5 in place, with the
-// dagstore stopped: it adds the branch columns of the stem's oracle data and the branch's coverage
+// dagstore stopped: it adds the branch columns of the stem's DAG delta data and the branch's coverage
 // delta, and fills them from every branch whose bytes are stored. A branch still waiting for its
 // bytes gets them when they arrive. The schema version is set last, so an interrupted run is run
 // again.
@@ -72,7 +72,7 @@ func migrate(dbPath string) error {
 	}
 	start := time.Now()
 	var last int64
-	filled, noOracle := 0, 0
+	filled, noDAGDelta := 0, 0
 	for {
 		rows, err := readBatch(db, last)
 		if err != nil {
@@ -101,8 +101,8 @@ func migrate(dbPath string) error {
 			if !ok {
 				continue
 			}
-			if facts.Oracle == nil {
-				noOracle++
+			if facts.DAGDelta == nil {
+				noDAGDelta++
 			}
 			args := append(facts.Args()[3:], r.id)
 			if _, err = dbtx.Exec(`UPDATE branch SET frozen_coverage = ?, num_confirmed = ?, num_seq_tx = ?, num_seq = ?, coverage_delta = ?
@@ -120,7 +120,7 @@ func migrate(dbPath string) error {
 	if _, err = db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, store.SchemaVersion); err != nil {
 		return err
 	}
-	slog.Info("migrated", "schema_version", store.SchemaVersion, "branches_filled", filled, "without_oracle_data", noOracle,
+	slog.Info("migrated", "schema_version", store.SchemaVersion, "branches_filled", filled, "without_dag_delta_data", noDAGDelta,
 		"took", time.Since(start).Round(time.Second))
 	return nil
 }

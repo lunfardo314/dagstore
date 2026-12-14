@@ -57,7 +57,10 @@ func TestReplay(t *testing.T) {
 		delete(held, s)
 		var heaviest *base.TransactionID
 		var heaviestCov uint64
-		r.src.Iterator(base.Slot2Bytes(s)).Iterate(func(_, v []byte) bool {
+		r.src.Iterator(base.Slot2Bytes(s)).Iterate(func(k, v []byte) bool {
+			if len(k) != base.TransactionIDLength {
+				return true // a branch's oracle data, under txid || 'O'
+			}
 			tx, err := transaction.Parse(v)
 			if err != nil || s >= r.from+r.slots {
 				return err == nil && s < r.from+r.slots
@@ -137,6 +140,9 @@ func TestReplayUnparsed(t *testing.T) {
 	var fed int
 	for s := r.from; s < r.from+r.slots; s++ {
 		r.src.Iterator(base.Slot2Bytes(s)).Iterate(func(k, v []byte) bool {
+			if len(k) != base.TransactionIDLength {
+				return true // a branch's oracle data, under txid || 'O'
+			}
 			_, err := transaction.Parse(v)
 			if !errors.Is(err, transaction.ErrTxVersionMismatch) {
 				t.Fatalf("expected a version mismatch without the library, got %v", err)

@@ -601,6 +601,7 @@ func (n *Node) purgeLosingBranches(floorSlot uint32) error {
 		{`DELETE FROM gone`, nil},
 		{`INSERT INTO gone SELECT tx FROM branch WHERE canonical_no IS NULL AND fork IS NULL AND slot BETWEEN ? AND ?`, []any{from.Int64, to.Int64}},
 		{`DELETE FROM branch WHERE tx IN (SELECT id FROM gone)`, nil},
+		{`DELETE FROM branch_oracle WHERE branch IN (SELECT id FROM gone)`, nil},
 		{`DELETE FROM waiting WHERE branch IN (SELECT id FROM gone)`, nil},
 		{`DELETE FROM gone WHERE id IN (SELECT id FROM tx WHERE id IN (SELECT id FROM gone) AND state = ?)
 			OR EXISTS (SELECT 1 FROM input WHERE producer = gone.id) OR EXISTS (SELECT 1 FROM endorsement WHERE endorsed = gone.id)

@@ -183,6 +183,13 @@ CREATE TABLE lock_kind (
 	name TEXT NOT NULL UNIQUE
 );
 
+-- a branch's oracle data (Proxima's kb/oracle_data.md), stored once it matches the commitment in
+-- the branch's stem; kept and deleted with the branch
+CREATE TABLE branch_oracle (
+	branch INTEGER PRIMARY KEY,
+	bytes  BLOB NOT NULL
+);
+
 CREATE TABLE branch (
 	tx             INTEGER PRIMARY KEY,
 	slot           INTEGER NOT NULL,
@@ -191,7 +198,7 @@ CREATE TABLE branch (
 	total_coverage INTEGER,
 	total_supply   INTEGER,
 	slot_inflation INTEGER,
-	-- from the stem's oracle data and the branch's sequencer output, NULL until the bytes arrive
+	-- from the stem's DAG delta data and the branch's sequencer output, NULL until the bytes arrive
 	frozen_coverage INTEGER,
 	num_confirmed   INTEGER, -- transactions the branch confirmed, as its stem declares
 	num_seq_tx      INTEGER, -- sequencer transactions among them
@@ -250,10 +257,12 @@ CREATE TABLE meta (
 `
 
 // laterIndexes were added after databases of this schema version existed. They change no data, so
-// EnsureIndexes creates them in such a database at open instead of the version being bumped. Each
-// keeps a query the live loop runs every step or every minute from scanning a table that grows with
-// the history: the sealing candidates (walked, unsealed branches) and the orphan purge (intake rows).
+// EnsureIndexes creates them in such a database at open instead of the version being bumped. The
+// indexes keep a query the live loop runs every step or every minute from scanning a table that
+// grows with the history: the sealing candidates (walked, unsealed branches) and the orphan purge
+// (intake rows). The oracle data table is new and starts empty.
 var laterIndexes = []string{
+	`CREATE TABLE IF NOT EXISTS branch_oracle (branch INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS branch_walked_unsealed ON branch(slot) WHERE sealed = 0 AND walked = 1`,
 	`CREATE INDEX IF NOT EXISTS tx_intake ON tx(txid) WHERE state = 1`,
 }

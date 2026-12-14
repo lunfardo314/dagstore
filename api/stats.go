@@ -51,6 +51,8 @@ type LiveStatus struct {
 	OtherDAGStores  []FeederStatus `json:"other_dagstores"` // dagstores among the peers that are not feeders, asked after them
 	Replicas        []FeederStatus `json:"replicas"`        // the dagstores this one feeds
 	ToReplicas      int64          `json:"to_replicas"`     // transactions passed on to them
+	OracleStored    int64          `json:"oracle_stored"`   // branches' oracle data stored since start
+	OracleMismatch  int64          `json:"oracle_mismatch"` // oracle data dropped since start: not the branch's commitment
 	LRB             string         `json:"lrb,omitempty"`
 	LRBSlot         uint32         `json:"lrb_slot,omitempty"`
 	BranchFetch     BranchFetch    `json:"branch_fetch"`

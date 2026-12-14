@@ -7,7 +7,7 @@ require (
 	github.com/klauspost/compress v1.20.2
 	github.com/libp2p/go-libp2p v0.48.0
 	github.com/lunfardo314/easyfl v0.0.0-20261209151424-1bc9518f65a7
-	github.com/lunfardo314/proxima v1.9.2
+	github.com/lunfardo314/proxima v1.9.4-0.20261214071432-671fd5bbe638
 	github.com/lunfardo314/unitrie v0.0.0-20261118094029-1b2fa7867ece
 	github.com/prometheus/client_golang v1.23.2
 	github.com/spf13/viper v1.21.0

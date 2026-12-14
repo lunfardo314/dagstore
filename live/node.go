@@ -57,11 +57,13 @@ type Node struct {
 	history   budget // pulls to node feeders this second
 	gate      *ingate.Gate[base.TransactionID]
 
-	in         chan received
-	lineage    chan any // lineage replies of the feeders and fetched libraries, for the loop
-	libs       *api.Libraries
-	libraryAPI string
-	codec      *store.Codec
+	in      chan received
+	lineage chan any // lineage replies of the feeders, oracle data and fetched libraries, for the loop
+	// oracleWaiting holds oracle data pushed before its branch was stored
+	oracleWaiting map[base.TransactionID]oracleMsg
+	libs          *api.Libraries
+	libraryAPI    string
+	codec         *store.Codec
 
 	// state of the loop goroutine
 	startSlot        uint32 // slot of the starting branch, 0 until it is known
@@ -253,21 +255,22 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 		return nil, err
 	}
 	n := &Node{
-		db:         db,
-		dbPath:     dbPath,
-		rdb:        readDB,
-		params:     params,
-		env:        env,
-		peers:      peers,
-		gate:       ingate.New[base.TransactionID](time.Hour, 100_000, 1_000_000),
-		in:         make(chan received, 10_000),
-		lineage:    make(chan any, 100),
-		libs:       libs,
-		libraryAPI: libraryAPI,
-		codec:      codec,
-		pulls:      make(map[base.TransactionID]*pullState),
-		feederByID: make(map[peer.ID]*feeder),
-		otherByID:  make(map[peer.ID]*feeder),
+		db:            db,
+		dbPath:        dbPath,
+		rdb:           readDB,
+		params:        params,
+		env:           env,
+		peers:         peers,
+		gate:          ingate.New[base.TransactionID](time.Hour, 100_000, 1_000_000),
+		in:            make(chan received, 10_000),
+		lineage:       make(chan any, 100),
+		libs:          libs,
+		libraryAPI:    libraryAPI,
+		codec:         codec,
+		pulls:         make(map[base.TransactionID]*pullState),
+		feederByID:    make(map[peer.ID]*feeder),
+		oracleWaiting: make(map[base.TransactionID]oracleMsg),
+		otherByID:     make(map[peer.ID]*feeder),
 	}
 	n.alive = peers.IsAlive
 	n.feedsDAGStores = len(cfg.DAGStores) > 0
@@ -292,6 +295,10 @@ func newNode(db, readDB *sql.DB, env *global.Global, params dagstore.Params, lib
 	peers.OnReceivePullTxRequest(n.onPullRequest)
 	peers.OnPullLRB(n.answerPullLRB)
 	peers.OnPullBranchList(n.answerPullBranchList)
+	peers.OnPullOracleData(n.answerPullOracleData)
+	peers.OnOracleData(func(from peer.ID, branch base.TransactionID, data []byte) {
+		n.lineage <- oracleMsg{from, branch, data, time.Now()}
+	})
 	peers.OnLRBReply(func(from peer.ID, r peering.LRBReply) { n.lineage <- lrbMsg{from, r} })
 	peers.OnDAGStoreHeartbeat(func(from peer.ID, _ bool, hb peering.DAGStoreHeartbeat) {
 		select {
@@ -394,6 +401,9 @@ func (n *Node) step() error {
 		return err
 	}
 	n.streamStep()
+	if err := n.retryOracleData(); err != nil {
+		return err
+	}
 	if err := n.sealStep(); err != nil {
 		return err
 	}

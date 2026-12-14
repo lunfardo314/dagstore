@@ -93,7 +93,10 @@ func TestReplication(t *testing.T) {
 	for s := from; s < from+slots; s++ {
 		var heaviest *base.TransactionID
 		var heaviestCov uint64
-		src.Iterator(base.Slot2Bytes(s)).Iterate(func(_, v []byte) bool {
+		src.Iterator(base.Slot2Bytes(s)).Iterate(func(k, v []byte) bool {
+			if len(k) != base.TransactionIDLength {
+				return true // a branch's oracle data, under txid || 'O'
+			}
 			tx, err := transaction.Parse(v)
 			if err != nil {
 				return false

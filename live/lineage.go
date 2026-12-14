@@ -85,6 +85,8 @@ func (n *Node) onLineage(m any) error {
 		return n.onLRB(m.from, m.r)
 	case branchListMsg:
 		return n.onBranchList(m.from, m.r)
+	case oracleMsg:
+		return n.onOracleData(m)
 	case librariesFetched:
 		return n.onLibraries(m)
 	case heartbeatMsg:

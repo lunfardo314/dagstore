@@ -59,11 +59,11 @@ func Stem(tx *transaction.Transaction) (stem *ledger.StemLock) {
 const BranchColumns = `total_coverage, total_supply, slot_inflation, frozen_coverage, num_confirmed, num_seq_tx, num_seq, coverage_delta`
 
 // BranchFacts are the values a branch transaction carries for its slot: the stem's totals and
-// oracle data, and the coverage delta of its sequencer output. A value the branch does not carry
+// derived values, and the coverage delta of its sequencer output. A value the branch does not carry
 // is nil, stored as NULL.
 type BranchFacts struct {
 	Stem          *ledger.StemLock
-	Oracle        *ledger.OracleData
+	DAGDelta      *ledger.DAGDeltaData
 	CoverageDelta *uint64
 }
 
@@ -75,8 +75,8 @@ func BranchFactsOf(tx *transaction.Transaction) (ret BranchFacts, ok bool) {
 	tx.ForEachProducedOutput(func(_ byte, o *ledger.Output, _ base.OutputID) bool {
 		if s, isStem := o.StemLock(); isStem {
 			ret.Stem = s
-			if d, has := o.OracleData(); has {
-				ret.Oracle = d
+			if d, has := o.DAGDeltaData(); has {
+				ret.DAGDelta = d
 			}
 		} else if o.IsSequencerOutput() {
 			if sc, _ := o.SequencerConstraint(); sc != nil {
@@ -91,7 +91,7 @@ func BranchFactsOf(tx *transaction.Transaction) (ret BranchFacts, ok bool) {
 // Args are the values of BranchColumns, stored as SQLite's signed integers.
 func (f BranchFacts) Args() []any {
 	ret := []any{int64(f.Stem.TotalCoverage), int64(f.Stem.TotalSupply), int64(f.Stem.SlotInflation), nil, nil, nil, nil, nil}
-	if d := f.Oracle; d != nil {
+	if d := f.DAGDelta; d != nil {
 		ret[3], ret[4], ret[5], ret[6] = int64(d.FrozenCoverage), int64(d.NumConfirmedTransactions), int64(d.NumSeqTransactions), int64(d.NumSeq)
 	}
 	if f.CoverageDelta != nil {

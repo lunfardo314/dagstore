@@ -27,7 +27,7 @@ type branchRow struct {
 	TotalCoverage uint64 `json:"total_coverage"`
 	TotalSupply   uint64 `json:"total_supply"`
 	SlotInflation uint64 `json:"slot_inflation"`
-	// from the stem's oracle data and the sequencer output; absent until the branch's bytes arrive
+	// from the stem's DAG delta data and the sequencer output; absent until the branch's bytes arrive
 	FrozenCoverage *uint64 `json:"frozen_coverage,omitempty"`
 	NumConfirmed   *uint64 `json:"num_confirmed,omitempty"`
 	NumSeqTx       *uint64 `json:"num_seq_tx,omitempty"`
@@ -61,10 +61,10 @@ func (s *Server) branchRows(ctx context.Context, where string, args ...any) ([]*
 			txid, seq, pred   []byte
 			cov, supply, infl int64
 			canon, fork       sql.NullInt64
-			oracle            [5]sql.NullInt64
+			delta             [5]sql.NullInt64
 		)
 		if err = rows.Scan(&b.tx, &txid, &b.Slot, &seq, &pred, &cov, &supply, &infl, &canon, &fork, &b.Sealed, &b.Gaps,
-			&oracle[0], &oracle[1], &oracle[2], &oracle[3], &oracle[4], &b.Competitors); err != nil {
+			&delta[0], &delta[1], &delta[2], &delta[3], &delta[4], &b.Competitors); err != nil {
 			return nil, err
 		}
 		b.TxID, b.Short = txidStrings(txid)
@@ -78,8 +78,8 @@ func (s *Server) branchRows(ctx context.Context, where string, args ...any) ([]*
 		b.TotalCoverage, b.TotalSupply, b.SlotInflation = uint64(cov), uint64(supply), uint64(infl)
 		b.CanonicalNo, b.Fork = canon.Int64, fork.Int64
 		for i, dst := range []**uint64{&b.FrozenCoverage, &b.NumConfirmed, &b.NumSeqTx, &b.NumSeq, &b.CoverageDelta} {
-			if oracle[i].Valid {
-				v := uint64(oracle[i].Int64)
+			if delta[i].Valid {
+				v := uint64(delta[i].Int64)
 				*dst = &v
 			}
 		}

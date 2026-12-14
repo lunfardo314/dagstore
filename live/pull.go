@@ -296,6 +296,10 @@ func (n *Node) restore() error {
 	if err := n.queryRow(`SELECT value FROM meta WHERE key = 'branch_list_checked'`).Scan(&next); err == nil {
 		n.branchFetch.checked = uint32(next)
 	}
+	// branch_list_next is written only by the fetch that runs at start, so after a long run it lags
+	// far behind: resume from the trailing check instead. Everything up to it was listed, and the
+	// claims committed in the same transaction as branch_list_checked.
+	n.branchFetch.next = max(n.branchFetch.next, n.branchFetch.checked)
 	if err := n.loadHoles(); err != nil {
 		return err
 	}

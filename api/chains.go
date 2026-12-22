@@ -355,9 +355,13 @@ func (s *Server) chains(w http.ResponseWriter, r *http.Request) error {
 	return writeJSON(w, ret)
 }
 
+// chainOutputOfWhere includes the slot: tx is no key prefix, so without it the whole chain is read.
+const chainOutputOfWhere = `WHERE co.chain = (SELECT chain FROM output WHERE tx = ?1 AND idx = ?2)
+	AND co.slot = (SELECT slot FROM tx WHERE id = ?1) AND co.tx = ?1 AND co.idx = ?2`
+
 // chainOutputOf is the chain output row of an output, nil if it is no chain output.
 func (s *Server) chainOutputOf(ctx context.Context, txRow int64, idx int) (*chainOutput, error) {
-	items, err := s.chainOutputs(ctx, `WHERE co.chain = (SELECT chain FROM output WHERE tx = ?1 AND idx = ?2) AND co.tx = ?1 AND co.idx = ?2`, txRow, idx)
+	items, err := s.chainOutputs(ctx, chainOutputOfWhere, txRow, idx)
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
